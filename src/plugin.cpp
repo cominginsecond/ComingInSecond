@@ -14,4 +14,5 @@ void init(Plugin* p) {
 	p->addModel(modelVibraLFO);
 	p->addModel(modelBlooth);
 	p->addModel(modelGoBetween);
+	p->addModel(modelEvansHowl);
 }

@@ -2,8 +2,8 @@
 
 [VCV Rack 2](https://vcvrack.com) modules by **Coming in Second**, also ported to the
 [4ms MetaModule](https://4mscompany.com/metamodule). The plugin contains
-[QSeq 4, 8 and 16](#qseq-4-8-and-16), [VibraLFo](#vibralfo), [BLOOTH](#blooth) and
-[GOBETWEEN](#gobetween).
+[QSeq 4, 8 and 16](#qseq-4-8-and-16), [VibraLFo](#vibralfo), [BLOOTH](#blooth),
+[GOBETWEEN](#gobetween) and [Evan's Howl](#evans-howl).
 
 ## Download
 
@@ -186,6 +186,70 @@ and type it in.
 The output isn't limited. A ±5 V signal boosted by 24 dB swings about ±80 V, far past
 the usual ±12 V, so keep the boost for quiet signals. When the module is bypassed, IN
 passes straight to OUT.
+
+## Evan's Howl
+
+Evan's Howl is a 20HP tribute to Mutable Instruments Edges: four little chiptune
+oscillators with a mixer. It follows Edges as closely as we could manage, but it isn't
+promised to be an exact replica.
+
+Channels 1 to 3 are pulse waves. Channel 4 is a triangle, a sine or one of three noises.
+
+### Each channel
+
+Each of the four rows works the same way.
+
+| Control | What it does |
+|---|---|
+| **GATE** | Turns the channel on while the gate is high and off when it's low, with no fade. Unpatched, the channel plays all the time. If you've recorded a sequence (see below), each gate steps it forward instead. |
+| **V/OCT** | Pitch, 1 V per octave. |
+| **MOD** | Bends the pitch. On channels 1 to 3 in PWM mode, it changes the pulse width instead: 0 V is a square wave, and the pulse gets thinner as the voltage heads towards +5 V or −5 V. |
+| **FREQ** | Tunes the channel, three octaves either side of middle C. |
+| **OUT** | The channel on its own. Patching it takes the channel out of the mix. |
+| **LEVEL** | How loud the channel is in the mix. |
+
+GATE and V/OCT carry down the panel: a jack you leave empty gets whatever is patched into
+the one above it. One gate and one pitch in row 1 can play all four channels.
+
+### XMOD switches
+
+| Switch | What it does |
+|---|---|
+| **SYNC 1>2** | Channel 1 syncs channel 2. |
+| **RING 1>2** | Channel 1 ring-modulates channel 2. |
+| **RING 1>3** | Channel 1 ring-modulates channel 3. |
+
+### Waveform select
+
+Press a channel's button to step through its waveforms. The display above the button shows
+which one it's on.
+
+- **Channels 1 to 3:** pulses of 50%, 66%, 75%, 87% and 95%, then PWM, where MOD sets
+  the width.
+- **Channel 4:** triangle, NES-style triangle, pitched noise, long NES noise, short NES
+  noise, then a sine an octave up. The noises get brighter as you raise the pitch.
+
+### Settings and sequences
+
+Hold a channel's button for a second to open its settings. The four LEDs then show:
+
+- **Button 1:** quantize the channel to semitones, on or off.
+- **Button 2:** play the recorded sequence, on or off.
+- **Button 3:** record a new sequence.
+
+Hold any button for a second to leave.
+
+To record, set a note with FREQ (or V/OCT), then press the button after the one that's lit
+to store it and move on. Press the lit button instead to store that note and finish. A
+sequence can be up to 8 notes long. It plays back relative to the first note, so you can
+still transpose it with FREQ and V/OCT, and each gate moves it on a step.
+
+You can also turn quantize and the sequence on or off, or clear a sequence, by
+right-clicking the module.
+
+### Mix
+
+**MIX** adds up every channel whose own OUT isn't patched, each at its LEVEL.
 
 ## Installing
 

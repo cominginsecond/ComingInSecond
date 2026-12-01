@@ -78,7 +78,7 @@
       "slug": "EvansHowl",
       "name": "Evan's Howl",
       "description": "Four chiptune oscillators: three pulse waves and a triangle/noise voice, with gates, sync, ring mod and a little sequencer",
-      "manualUrl": "https://github.com/cominginsecond/ComingInSecond#readme",
+      "manualUrl": "https://github.com/cominginsecond/ComingInSecond#evans-howl",
       "tags": [
         "VCO",
         "Noise",

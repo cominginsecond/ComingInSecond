@@ -7,6 +7,9 @@
 // binary VCA, or the clock of a short recorded sequence), a 1V/oct input normalled down from the
 // channel above, an FM input, its own output and a mixer level. Channel 1 can hard-sync channel 2
 // and ring-modulate channels 2 and 3.
+//
+// Channel 4's shapes, noise clocking, shift registers and levels follow the Edges firmware
+// (Copyright 2012 Emilie Gillet, GPL-3.0-or-later): github.com/pichenettes/eurorack, edges/.
 
 static const int NUM_CHANNELS = 4;
 static const int MAX_STEPS = 8;
@@ -18,54 +21,92 @@ static const float GATE_LOW = 0.5f;
 static const float HOLD_SECONDS = 1.f;
 /** Individual outputs are +/-5 V. */
 static const float OUT_VOLTS = 5.f;
+/** Edges AC-couples every output through 10 uF into 10k: 1 / (2 pi 10k 10u) = 1.6 Hz. */
+static const float OUTPUT_COUPLING_HZ = 1.59f;
 
 static const char* PULSE_NAMES[NUM_WAVES] = {"50%", "66%", "75%", "87%", "95%", "PWM"};
 static const float PULSE_WIDTHS[NUM_WAVES - 1] = {0.5f, 0.66f, 0.75f, 0.87f, 0.95f};
 static const int PWM_WAVE = NUM_WAVES - 1;
 
+/** Pulse width (fraction of the cycle that is high) for a CV in PWM mode, as on Edges v2: the MOD
+jack covers +/-5 V across the ADC, the firmware turns that into a width value of 0-255 clamped to
+6-250, and the high time is 1 - value/256. So 0 V is a square wave, and the pulse thins out
+evenly towards both ends: about 2.3% high at +5 V and 97.7% at -5 V. */
+static inline float pwmWidth(float cv) {
+	float value = clamp((cv + 5.f) / 10.f * 256.f, 6.f, 250.f);
+	return 1.f - value / 256.f;
+}
+
+/** Channel 4's shapes, in the firmware's order. */
 enum Wave4 {
-	WAVE4_SINE,
 	WAVE4_TRIANGLE,
 	WAVE4_NES_TRIANGLE,
-	WAVE4_SAMPLE_HOLD,
-	WAVE4_NOISE_LONG,
-	WAVE4_NOISE_SHORT,
+	WAVE4_PITCHED_NOISE,
+	WAVE4_NES_NOISE_LONG,
+	WAVE4_NES_NOISE_SHORT,
+	WAVE4_SINE,
 };
-static const char* WAVE4_NAMES[NUM_WAVES] = {"SINE", "TRI", "NES TRI", "S&H", "NOISE L", "NOISE S"};
-/** The noise shift register is clocked this many times per cycle of the channel's frequency. */
-static const float NOISE_CLOCK_RATIO = 32.f;
+static const char* WAVE4_NAMES[NUM_WAVES] = {"TRI", "NES TRI", "NOISE", "NOISE L", "NOISE S", "SINE"};
+static const char* WAVE4_MENU_NAMES[NUM_WAVES] = {
+	"Triangle", "NES triangle", "Pitched noise", "NES noise, long", "NES noise, short", "Sine (an octave up)"};
+/** In the firmware the noises and the sine run at twice the note frequency: the noise shift
+registers step twice per note cycle, and the sine plays an octave above the triangles. */
+static const float DOUBLE_RATE = 2.f;
+/** Output levels as fractions of full scale, from the firmware's 12-bit DAC codes (0-4095): the NES
+noises are 768 or 3327, and the pitched noise spans 512-3581. */
+static const float NES_NOISE_LEVEL = (3327.f - 2047.5f) / 2047.5f;
 
 
 /** A band-limited pulse wave: a phase accumulator with minBLEP-corrected edges. Supports hard
-sync at a point inside the sample. */
+sync at a point inside the sample.
+
+Gating works like the Edges timers: the gate is written to a buffered register that takes effect
+only at the start of the next cycle (a wrap or a sync reset), and a closed gate sets the pulse width
+to zero, which holds the output at a steady high level instead of cutting it to 0 V. The output
+coupling high-pass then drains that level away. */
 struct PulseOsc {
 	float phase = 0.f;
 	dsp::MinBlepGenerator<16, 16, float> blep;
 	/** When the phase last wrapped during process(), as a fraction of the sample (0 to 1), or -1. */
 	float wrapTau = -1.f;
+	/** The gate in effect this cycle, and the one that takes over at the next cycle start. */
+	bool gate = true;
+	bool pendingGate = true;
 
-	static float level(float phase, float width) {
-		return phase < width ? 1.f : -1.f;
+	float level(float width) const {
+		return (!gate || phase < width) ? 1.f : -1.f;
 	}
 
 	void insert(float tau, float jump) {
 		// insertDiscontinuity() wants -1 < p <= 0.
-		blep.insertDiscontinuity(clamp(tau - 1.f, -0.9999f, 0.f), jump);
+		if (jump != 0.f)
+			blep.insertDiscontinuity(clamp(tau - 1.f, -0.9999f, 0.f), jump);
+	}
+
+	/** Starts a new cycle at tau: latches the pending gate. The output is always high at the start
+	of a cycle. */
+	void startCycle(float tau, float width) {
+		float before = level(width);
+		gate = pendingGate;
+		phase = 0.f;
+		insert(tau, 1.f - before);
 	}
 
 	/** Moves the phase from tau0 to tau1 (fractions of the current sample), adding the edges it
 	crosses. */
 	void advance(float tau0, float tau1, float dt, float width) {
-		float ph = phase + dt * (tau1 - tau0);
-		if (phase < width && ph >= width)
-			insert(tau0 + (width - phase) / dt, -2.f);
+		float phase0 = phase;
+		float ph = phase0 + dt * (tau1 - tau0);
+		if (gate && phase0 < width && ph >= width)
+			insert(tau0 + (width - phase0) / dt, -2.f);
 		if (ph >= 1.f) {
-			float tau = tau0 + (1.f - phase) / dt;
-			insert(tau, 2.f);
+			float tau = tau0 + (1.f - phase0) / dt;
+			phase = 1.f;   // so level() reads the end of the old cycle
+			startCycle(tau, width);
 			wrapTau = tau;
 			ph -= 1.f;
-			if (ph >= width)
-				insert(tau0 + (1.f + width - phase) / dt, -2.f);
+			if (gate && ph >= width)
+				insert(tau0 + (1.f + width - phase0) / dt, -2.f);
 		}
 		phase = ph;
 	}
@@ -76,65 +117,90 @@ struct PulseOsc {
 		wrapTau = -1.f;
 		if (syncTau >= 0.f) {
 			advance(0.f, syncTau, dt, width);
-			float before = level(phase, width);
-			phase = 0.f;
-			float after = level(phase, width);
-			if (after != before)
-				insert(syncTau, after - before);
+			startCycle(syncTau, width);
 			advance(syncTau, 1.f, dt, width);
 		}
 		else {
 			advance(0.f, 1.f, dt, width);
 		}
-		return level(phase, width) + blep.process();
+		return level(width) + blep.process();
 	}
 };
 
 
-/** Channel 4: sine, triangles and noises. */
+/** Channel 4: triangles, noises and sine, as in the Edges firmware. */
 struct WaveOsc {
 	float phase = 0.f;
+	/** Clocks the noise shift registers at twice the note frequency, at most once per sample. */
 	float noisePhase = 0.f;
-	uint16_t lfsr = 1;
-	float held = 0.f;
+	/** The NES noise register (15 bits) and the pitched noise register (16-bit Galois), both
+	seeded with 1 as in the firmware. */
+	uint16_t nesLfsr = 1;
+	uint16_t galoisLfsr = 1;
+	float nesOut = NES_NOISE_LEVEL;
+	float pitchedOut = 0.f;
+	dsp::MinBlepGenerator<16, 16, float> blep;
+
+	/** The NES triangle: 32 steps a cycle, rising through 16 levels and falling back. */
+	static int nesLevel(int step) {
+		step &= 31;
+		return step < 16 ? step : 31 - step;
+	}
+
+	void stepNoise(int wave) {
+		// NES noise: shift right, feeding bit 0 XOR bit 1 (long, 32767 steps) or bit 0 XOR bit 6
+		// (short, 93 steps) into bit 14. The output is low when the fed-back bit is 1.
+		int tap = wave == WAVE4_NES_NOISE_SHORT ? 6 : 1;
+		uint16_t bit = (nesLfsr ^ (nesLfsr >> tap)) & 1;
+		nesLfsr = (nesLfsr >> 1) | (bit << 14);
+		nesOut = bit ? -NES_NOISE_LEVEL : NES_NOISE_LEVEL;
+
+		// Pitched noise: a 16-bit Galois register with taps 0xB400. Its low 12 bits, squeezed into
+		// 512-3581, are held until the next clock.
+		galoisLfsr = (galoisLfsr >> 1) ^ (-(galoisLfsr & 1) & 0xB400);
+		int code = 512 + (((galoisLfsr & 0x0fff) * 3) >> 2);
+		pitchedOut = (code - 2047.5f) / 2047.5f;
+	}
 
 	float process(float dt, int wave) {
+		float oldPhase = phase;
 		phase += dt;
-		bool wrapped = phase >= 1.f;
-		if (wrapped)
+
+		if (wave == WAVE4_NES_TRIANGLE) {
+			// Band-limit the staircase: a minBLEP at each step edge crossed during this sample.
+			int first = (int) (oldPhase * 32.f) + 1;
+			int last = (int) (phase * 32.f);
+			for (int b = first; b <= last; b++) {
+				float tau = (b / 32.f - oldPhase) / dt;
+				float jump = (nesLevel(b) - nesLevel(b - 1)) / 7.5f;
+				if (jump != 0.f)
+					blep.insertDiscontinuity(clamp(tau - 1.f, -0.9999f, 0.f), jump);
+			}
+		}
+		if (phase >= 1.f)
 			phase -= std::floor(phase);
 
+		noisePhase += DOUBLE_RATE * dt;
+		if (noisePhase >= 1.f) {
+			noisePhase -= std::floor(noisePhase);
+			stepNoise(wave);
+		}
+
 		switch (wave) {
-			case WAVE4_SINE:
-				return std::sin(2.f * M_PI * phase);
 			case WAVE4_TRIANGLE:
 				return 1.f - 4.f * std::fabs(phase - 0.5f);
 			case WAVE4_NES_TRIANGLE: {
-				// 32 steps per cycle over 16 levels: down 15..0, then up 0..15.
 				int step = std::min((int) (phase * 32.f), 31);
-				int lvl = step < 16 ? 15 - step : step - 16;
-				return lvl / 7.5f - 1.f;
+				return nesLevel(step) / 7.5f - 1.f + blep.process();
 			}
-			case WAVE4_SAMPLE_HOLD:
-				if (wrapped)
-					held = random::uniform() * 2.f - 1.f;
-				return held;
-			default: {
-				// NES noise: a 15-bit shift register. Long mode feeds back bit 0 XOR bit 1 (32767-step
-				// cycle); short mode feeds back bit 0 XOR bit 6 (93-step cycle).
-				int tap = wave == WAVE4_NOISE_SHORT ? 6 : 1;
-				noisePhase += dt * NOISE_CLOCK_RATIO;
-				int clocks = 0;
-				while (noisePhase >= 1.f && clocks < 64) {
-					noisePhase -= 1.f;
-					uint16_t bit = (lfsr ^ (lfsr >> tap)) & 1;
-					lfsr = (lfsr >> 1) | (bit << 14);
-					clocks++;
-				}
-				if (noisePhase >= 1.f)
-					noisePhase -= std::floor(noisePhase);
-				return (lfsr & 1) ? -1.f : 1.f;
-			}
+			case WAVE4_PITCHED_NOISE:
+				return pitchedOut;
+			case WAVE4_NES_NOISE_LONG:
+			case WAVE4_NES_NOISE_SHORT:
+				return nesOut;
+			default:
+				// An octave above the note, like the firmware's sine.
+				return std::sin(2.f * M_PI * DOUBLE_RATE * phase);
 		}
 	}
 };
@@ -195,6 +261,7 @@ struct EvansHowl : Module {
 	float recPitch[MAX_STEPS] = {};
 	float blinkPhase = 0.f;
 	dsp::ClockDivider lightDivider;
+	dsp::RCFilter outputCoupling[NUM_CHANNELS];
 
 	EvansHowl() {
 		config(PARAMS_LEN, INPUTS_LEN, OUTPUTS_LEN, LIGHTS_LEN);
@@ -205,7 +272,7 @@ struct EvansHowl : Module {
 			configButton(WAVE_PARAM + i, n + " waveform (hold for settings)");
 			configInput(GATE_INPUT + i, n + " gate");
 			configInput(VOCT_INPUT + i, n + " 1V/octave pitch");
-			configInput(MOD_INPUT + i, i < 3 ? n + " FM (pulse width in PWM mode)" : n + " FM");
+			configInput(MOD_INPUT + i, i < 3 ? n + " FM (pulse width in PWM mode: 0 V square, +/-5 V thinnest)" : n + " FM");
 			configOutput(OUT_OUTPUT + i, n);
 			configLight(CHANNEL_LIGHT + i, n);
 		}
@@ -224,6 +291,13 @@ struct EvansHowl : Module {
 		configSwitch(RING13_PARAM, 0.f, 1.f, 0.f, "Channel 1 ring-modulates channel 3", {"Off", "On"});
 		configOutput(MIX_OUTPUT, "Mix");
 		lightDivider.setDivision(32);
+		onSampleRateChange();
+	}
+
+	void onSampleRateChange() override {
+		float sampleRate = APP->engine->getSampleRate();
+		for (int c = 0; c < NUM_CHANNELS; c++)
+			outputCoupling[c].setCutoffFreq(OUTPUT_COUPLING_HZ / sampleRate);
 	}
 
 	void onReset() override {
@@ -383,20 +457,23 @@ struct EvansHowl : Module {
 			float freq = clamp(dsp::FREQ_C4 * dsp::exp2_taylor5(clamp(pitch[c], -8.f, 8.f)), 1.f, maxFreq);
 			float dt = freq * args.sampleTime;
 			if (c < 3) {
-				float width = wave[c] == PWM_WAVE
-					? 0.5f + 0.47f * clamp(pwmCv[c] / 5.f, 0.f, 1.f)
-					: PULSE_WIDTHS[wave[c]];
+				float width = wave[c] == PWM_WAVE ? pwmWidth(pwmCv[c]) : PULSE_WIDTHS[wave[c]];
 				float syncTau = -1.f;
 				if (c == 1 && params[SYNC12_PARAM].getValue() > 0.f)
 					syncTau = pulse[0].wrapTau;
+				pulse[c].pendingGate = gateOn[c];
 				out[c] = pulse[c].process(dt, width, syncTau);
 			}
 			else {
-				out[c] = osc4.process(dt, wave[c]);
+				// As on Edges, a closed gate outputs mid-scale (0 V) at once and freezes the
+				// oscillator, which picks up where it stopped when the gate opens.
+				out[c] = gateOn[c] ? osc4.process(dt, wave[c]) : 0.f;
 			}
 		}
 
-		// Ring modulation: the product of two square waves, as the hardware's XOR gate gives.
+		// Ring modulation: the product of two square waves, as the hardware's XOR gate gives. It
+		// acts on the gated timer outputs, so with channel 1's gate closed (held high) channel 2 or
+		// 3 passes through unchanged, and with channel 2's closed, channel 1 comes through.
 		float ring2 = params[RING12_PARAM].getValue() > 0.f ? out[0] : 1.f;
 		float ring3 = params[RING13_PARAM].getValue() > 0.f ? out[0] : 1.f;
 		out[1] *= ring2;
@@ -404,7 +481,9 @@ struct EvansHowl : Module {
 
 		float mix = 0.f;
 		for (int c = 0; c < NUM_CHANNELS; c++) {
-			float v = gateOn[c] ? OUT_VOLTS * out[c] : 0.f;
+			// Every Edges output is AC-coupled through 10 uF into 10k: a 1.6 Hz high-pass.
+			outputCoupling[c].process(OUT_VOLTS * out[c]);
+			float v = outputCoupling[c].highpass();
 			outputs[OUT_OUTPUT + c].setVoltage(v);
 			if (!outputs[OUT_OUTPUT + c].isConnected())
 				mix += params[LEVEL_PARAM + c].getValue() * v;
@@ -489,7 +568,7 @@ struct WaveDisplay : TransparentWidget {
 	WaveDisplay(Vec centerMm, EvansHowl* module, int channel) {
 		this->module = module;
 		this->channel = channel;
-		box.size = mm2px(Vec(15.f, 4.6f));
+		box.size = mm2px(Vec(13.5f, 4.6f));
 		box.pos = mm2px(centerMm).minus(box.size.div(2));
 	}
 
@@ -534,43 +613,50 @@ struct EvansHowlWidget : ModuleWidget {
 
 		label(50.8f, 6.5f, "EVAN'S HOWL", TITLE_SIZE);
 
-		const float xGate = 13.f, xVoct = 24.f, xMod = 35.f, xFreq = 48.f, xWave = 61.f, xLevel = 75.f, xOut = 90.f;
+		// Laid out like the Edges panel: one row per channel, with the XMOD toggles between FREQ and
+		// OUT, LEVEL right of OUT, and the four WAVEFORM SELECT buttons in a row along the bottom.
+		const float xGate = 11.f, xVoct = 22.f, xMod = 33.f, xFreq = 46.f, xXmod = 56.5f, xOut = 75.f, xLevel = 90.f;
 		const float headerY = 16.f;
 		label(xGate, headerY, "GATE");
 		label(xVoct, headerY, "V/OCT");
 		label(xMod, headerY, "MOD");
 		label(xFreq, headerY, "FREQ");
-		label(xWave, headerY, "WAVE");
-		label(xLevel, headerY, "LEVEL");
+		label(xXmod + 3.f, headerY, "XMOD");
 		label(xOut, headerY, "OUT");
+		label(xLevel, headerY, "LEVEL");
 
-		const float rowY[NUM_CHANNELS] = {27.f, 49.f, 71.f, 93.f};
+		const float rowY[NUM_CHANNELS] = {27.f, 45.f, 63.f, 81.f};
 		for (int c = 0; c < NUM_CHANNELS; c++) {
 			float y = rowY[c];
-			label(5.5f, y, string::f("%d", c + 1), TITLE_SIZE);
+			label(4.5f, y, string::f("%d", c + 1), TITLE_SIZE);
 			addInput(createInputCentered<PJ301MPort>(mm2px(Vec(xGate, y)), module, EvansHowl::GATE_INPUT + c));
 			addInput(createInputCentered<PJ301MPort>(mm2px(Vec(xVoct, y)), module, EvansHowl::VOCT_INPUT + c));
 			addInput(createInputCentered<PJ301MPort>(mm2px(Vec(xMod, y)), module, EvansHowl::MOD_INPUT + c));
 			addParam(createParamCentered<MediumKnob>(mm2px(Vec(xFreq, y)), module, EvansHowl::FREQ_PARAM + c));
-			addParam(createParamCentered<VCVButton>(mm2px(Vec(xWave, y - 1.5f)), module, EvansHowl::WAVE_PARAM + c));
-			addChild(createLightCentered<SmallLight<BrightBlueLight>>(mm2px(Vec(xWave + 5.f, y - 5.f)), module, EvansHowl::CHANNEL_LIGHT + c));
-			addChild(new WaveDisplay(Vec(xWave, y + 5.5f), module, c));
-			addParam(createParamCentered<SmallKnob>(mm2px(Vec(xLevel, y)), module, EvansHowl::LEVEL_PARAM + c));
 			addOutput(createOutputCentered<PJ301MPort>(mm2px(Vec(xOut, y)), module, EvansHowl::OUT_OUTPUT + c));
+			addParam(createParamCentered<MediumKnob>(mm2px(Vec(xLevel, y)), module, EvansHowl::LEVEL_PARAM + c));
 		}
 
-		// Cross-modulation switches and the mix output.
-		const float switchY = 117.f, switchLabelY = 108.f;
-		const float xSw[3] = {15.f, 31.f, 47.f};
-		const char* swTop[3] = {"SYNC", "RING", "RING"};
-		const char* swBottom[3] = {"1>2", "1>2", "1>3"};
+		// XMOD: a vertical toggle on each of rows 1-3, up for on.
+		const char* xmodTop[3] = {"SYNC", "RING", "RING"};
+		const char* xmodBottom[3] = {"1>2", "1>2", "1>3"};
 		for (int i = 0; i < 3; i++) {
-			label(xSw[i], switchLabelY, swTop[i], 9.f);
-			label(xSw[i], switchLabelY + 3.5f, swBottom[i], 9.f);
-			addParam(createParamCentered<CKSS>(mm2px(Vec(xSw[i], switchY)), module, EvansHowl::SYNC12_PARAM + i));
+			addParam(createParamCentered<CKSS>(mm2px(Vec(xXmod, rowY[i])), module, EvansHowl::SYNC12_PARAM + i));
+			label(xXmod + 6.f, rowY[i] - 1.8f, xmodTop[i], 7.5f);
+			label(xXmod + 6.f, rowY[i] + 1.8f, xmodBottom[i], 7.5f);
 		}
-		label(xOut, switchLabelY, "MIX");
-		addOutput(createOutputCentered<PJ301MPort>(mm2px(Vec(xOut, switchY)), module, EvansHowl::MIX_OUTPUT));
+
+		// WAVEFORM SELECT: four buttons in a row, each with its LED above and its waveform below.
+		label(34.5f, 95.f, "WAVEFORM SELECT");
+		const float xButton[NUM_CHANNELS] = {12.f, 27.f, 42.f, 57.f};
+		for (int c = 0; c < NUM_CHANNELS; c++) {
+			addChild(createLightCentered<SmallLight<BrightBlueLight>>(mm2px(Vec(xButton[c], 100.f)), module, EvansHowl::CHANNEL_LIGHT + c));
+			addParam(createParamCentered<VCVButton>(mm2px(Vec(xButton[c], 106.5f)), module, EvansHowl::WAVE_PARAM + c));
+			addChild(new WaveDisplay(Vec(xButton[c], 114.f), module, c));
+		}
+
+		label(82.5f, 96.f, "MIX");
+		addOutput(createOutputCentered<PJ301MPort>(mm2px(Vec(82.5f, 105.f)), module, EvansHowl::MIX_OUTPUT));
 #ifndef METAMODULE
 		stripForPanelBaking(this);
 #endif
@@ -583,7 +669,7 @@ struct EvansHowlWidget : ModuleWidget {
 			menu->addChild(createSubmenuItem(string::f("Channel %d", c + 1), "", [=](Menu* menu) {
 				std::vector<std::string> names;
 				for (int w = 0; w < NUM_WAVES; w++)
-					names.push_back(c < 3 ? PULSE_NAMES[w] : WAVE4_NAMES[w]);
+					names.push_back(c < 3 ? PULSE_NAMES[w] : WAVE4_MENU_NAMES[w]);
 				menu->addChild(createIndexSubmenuItem("Waveform", names,
 					[=]() { return module->wave[c]; },
 					[=](size_t w) { module->wave[c] = w; }));

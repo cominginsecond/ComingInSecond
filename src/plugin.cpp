@@ -14,8 +14,8 @@ void init(Plugin* p) {
 	p->addModel(modelVibraLFO);
 	p->addModel(modelBlooth);
 	p->addModel(modelGoBetween);
-#ifndef METAMODULE
-	// Evan's Howl isn't on the MetaModule yet.
 	p->addModel(modelEvansHowl);
+#ifdef METAMODULE
+	p->addModel(modelEvansHowlKnobs);
 #endif
 }

@@ -59,6 +59,14 @@ static const float DOUBLE_RATE = 2.f;
 noises are 768 or 3327, and the pitched noise spans 512-3581. */
 static const float NES_NOISE_LEVEL = (3327.f - 2047.5f) / 2047.5f;
 
+/** Band-limited steps. The MetaModule SDK only has precomputed minBLEP tables, and maps
+MinBlepGenerator<16, 32> to a lighter 4-zero-crossing table to save CPU. */
+#ifdef METAMODULE
+using Blep = dsp::MinBlepGenerator<16, 32, float>;
+#else
+using Blep = dsp::MinBlepGenerator<16, 16, float>;
+#endif
+
 
 /** A band-limited pulse wave that works like an Edges timer channel: an XMEGA timer in dual-slope
 PWM mode, counting up from BOTTOM to TOP and back down. Phase 0 is BOTTOM and 0.5 is TOP. The output
@@ -73,7 +81,7 @@ value: a pulse centred on BOTTOM, high for phase < w/2 and phase >= 1 - w/2.
 Edges is not band-limited (its timers switch a pin at exact times), so the edges get minBLEPs. */
 struct PulseOsc {
 	float phase = 0.f;
-	dsp::MinBlepGenerator<16, 16, float> blep;
+	Blep blep;
 	/** When the counter reached TOP during process(), as a fraction of the sample (0 to 1), or -1. */
 	float topTau = -1.f;
 	/** The width and gate in effect, and the buffered ones that take over at the next BOTTOM. */
@@ -164,7 +172,7 @@ struct WaveOsc {
 	uint16_t galoisLfsr = 1;
 	float nesOut = NES_NOISE_LEVEL;
 	float pitchedOut = 0.f;
-	dsp::MinBlepGenerator<16, 16, float> blep;
+	Blep blep;
 
 	/** The NES triangle: 32 steps a cycle, rising through 16 levels and falling back. */
 	static int nesLevel(int step) {
@@ -288,13 +296,24 @@ struct EvansHowl : Module {
 	dsp::ClockDivider lightDivider;
 	dsp::RCFilter outputCoupling[NUM_CHANNELS];
 
-	EvansHowl() {
+	/** The MetaModule-only version for players without the button expander: four waveform knobs
+	instead of the buttons, and no settings mode or sequencer. */
+	const bool waveKnobs;
+
+	EvansHowl(bool waveKnobs = false) : waveKnobs(waveKnobs) {
 		config(PARAMS_LEN, INPUTS_LEN, OUTPUTS_LEN, LIGHTS_LEN);
 		for (int i = 0; i < NUM_CHANNELS; i++) {
 			std::string n = string::f("Channel %d", i + 1);
 			configParam(FREQ_PARAM + i, -3.f, 3.f, 0.f, n + " frequency", " Hz", 2.f, dsp::FREQ_C4);
 			configParam(LEVEL_PARAM + i, 0.f, 1.f, 1.f, n + " mix level", "%", 0.f, 100.f);
-			configButton(WAVE_PARAM + i, n + " waveform (hold for settings)");
+			if (waveKnobs) {
+				std::vector<std::string> names;
+				for (int w = 0; w < NUM_WAVES; w++)
+					names.push_back(i < 3 ? PULSE_NAMES[w] : WAVE4_MENU_NAMES[w]);
+				configSwitch(WAVE_PARAM + i, 0.f, NUM_WAVES - 1, 0.f, n + " waveform", names);
+			}
+			else
+				configButton(WAVE_PARAM + i, n + " waveform (hold for settings)");
 			configInput(GATE_INPUT + i, n + " gate");
 			configInput(VOCT_INPUT + i, n + " 1V/octave pitch");
 			configInput(MOD_INPUT + i, i < 3 ? n + " FM (pulse width in PWM mode: 0 V square, thinnest at +/-5 V)" : n + " FM");
@@ -434,7 +453,12 @@ struct EvansHowl : Module {
 	}
 
 	void process(const ProcessArgs& args) override {
-		processButtons(args.sampleTime);
+		if (waveKnobs) {
+			for (int c = 0; c < NUM_CHANNELS; c++)
+				wave[c] = clamp((int) std::round(params[WAVE_PARAM + c].getValue()), 0, NUM_WAVES - 1);
+		}
+		else
+			processButtons(args.sampleTime);
 
 		bool seqPlaying[NUM_CHANNELS];
 		bool gateOn[NUM_CHANNELS];
@@ -575,7 +599,7 @@ struct EvansHowl : Module {
 			if (json_t* j = json_object_get(ch, "quantize"))
 				quantize[c] = json_boolean_value(j);
 			if (json_t* j = json_object_get(ch, "sequencer"))
-				seqOn[c] = json_boolean_value(j);
+				seqOn[c] = json_boolean_value(j) && !waveKnobs;
 			if (json_t* steps = json_object_get(ch, "sequence")) {
 				seqLen[c] = std::min((int) json_array_size(steps), MAX_STEPS);
 				for (int s = 0; s < seqLen[c]; s++)
@@ -587,43 +611,55 @@ struct EvansHowl : Module {
 };
 
 
-/** Shows a channel's waveform, or what the channel is doing in settings and record mode. */
+/** The four waveform readouts, one under each WAVEFORM SELECT button: each shows its channel's
+waveform, or what the channel is doing in settings and record mode. They are one widget so the
+MetaModule lists a single display instead of four. */
 struct WaveDisplay : TransparentWidget {
 	EvansHowl* module;
-	int channel;
+	/** Centre of each readout, in mm, and the size of one readout. */
+	const float* xMm;
+	float yMm;
+	Vec cellMm = Vec(13.5f, 4.6f);
 
-	WaveDisplay(Vec centerMm, EvansHowl* module, int channel) {
+	WaveDisplay(const float* xMm, float yMm, EvansHowl* module) {
 		this->module = module;
-		this->channel = channel;
-		box.size = mm2px(Vec(13.5f, 4.6f));
-		box.pos = mm2px(centerMm).minus(box.size.div(2));
+		this->xMm = xMm;
+		this->yMm = yMm;
+		Vec topLeft = mm2px(Vec(xMm[0] - cellMm.x / 2, yMm - cellMm.y / 2));
+		Vec bottomRight = mm2px(Vec(xMm[NUM_CHANNELS - 1] + cellMm.x / 2, yMm + cellMm.y / 2));
+		box.pos = topLeft;
+		box.size = bottomRight.minus(topLeft);
 	}
 
 	void draw(const DrawArgs& args) override {
 		std::shared_ptr<window::Font> font = loadPanelFont();
 		if (!font || font->handle < 0)
 			return;
-		std::string text;
-		bool highlight = false;
-		int wave = module ? module->wave[channel] : 0;
-		text = channel < 3 ? PULSE_NAMES[wave] : WAVE4_NAMES[wave];
-		if (module && module->mode != EvansHowl::MODE_PLAY && module->selected == channel) {
-			highlight = true;
-			text = module->mode == EvansHowl::MODE_SETTINGS ? "SETTINGS" : string::f("REC %d", module->recStep + 1);
-		}
-		else if (module && module->seqOn[channel] && module->seqLen[channel] > 0) {
-			text += string::f(" %d/%d", module->seqStep[channel] + 1, module->seqLen[channel]);
-		}
+		Vec cell = mm2px(cellMm);
+		for (int channel = 0; channel < NUM_CHANNELS; channel++) {
+			std::string text;
+			bool highlight = false;
+			int wave = module ? module->wave[channel] : 0;
+			text = channel < 3 ? PULSE_NAMES[wave] : WAVE4_NAMES[wave];
+			if (module && module->mode != EvansHowl::MODE_PLAY && module->selected == channel) {
+				highlight = true;
+				text = module->mode == EvansHowl::MODE_SETTINGS ? "SETTINGS" : string::f("REC %d", module->recStep + 1);
+			}
+			else if (module && module->seqOn[channel] && module->seqLen[channel] > 0) {
+				text += string::f(" %d/%d", module->seqStep[channel] + 1, module->seqLen[channel]);
+			}
 
-		nvgBeginPath(args.vg);
-		nvgRoundedRect(args.vg, 0, 0, box.size.x, box.size.y, 2.f);
-		nvgFillColor(args.vg, highlight ? COLOR_BLUE_DARK : nvgRGB(0x26, 0x26, 0x26));
-		nvgFill(args.vg);
-		nvgFontFaceId(args.vg, font->handle);
-		nvgFontSize(args.vg, 9.f);
-		nvgFillColor(args.vg, COLOR_TEXT);
-		nvgTextAlign(args.vg, NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE);
-		nvgText(args.vg, box.size.x / 2, box.size.y / 2, text.c_str(), NULL);
+			float x = mm2px(xMm[channel] - xMm[0]);
+			nvgBeginPath(args.vg);
+			nvgRoundedRect(args.vg, x, 0, cell.x, cell.y, 2.f);
+			nvgFillColor(args.vg, highlight ? COLOR_BLUE_DARK : nvgRGB(0x26, 0x26, 0x26));
+			nvgFill(args.vg);
+			nvgFontFaceId(args.vg, font->handle);
+			nvgFontSize(args.vg, 9.f);
+			nvgFillColor(args.vg, COLOR_TEXT);
+			nvgTextAlign(args.vg, NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE);
+			nvgText(args.vg, x + cell.x / 2, cell.y / 2, text.c_str(), NULL);
+		}
 	}
 };
 
@@ -633,7 +669,7 @@ struct EvansHowlWidget : ModuleWidget {
 		addPanelArt(this, new PanelLabel(Vec(xMm, yMm), text, size));
 	}
 
-	EvansHowlWidget(EvansHowl* module) {
+	EvansHowlWidget(EvansHowl* module, bool waveKnobs = false) {
 		setModule(module);
 		setPanel(createPanel(asset::plugin(pluginInstance, "res/EvansHowl.svg")));
 		addScrews(this);
@@ -664,23 +700,33 @@ struct EvansHowlWidget : ModuleWidget {
 			addParam(createParamCentered<MediumKnob>(mm2px(Vec(xLevel, y)), module, EvansHowl::LEVEL_PARAM + c));
 		}
 
-		// XMOD: a vertical toggle on each of rows 1-3, up for on.
+		// XMOD: a vertical toggle on each of rows 1-3, up for on. On the MetaModule they are two-position
+		// knobs instead, which are easier to map and turn there than switches; 56 mm clears FREQ.
 		const char* xmodTop[3] = {"SYNC", "RING", "RING"};
 		const char* xmodBottom[3] = {"1>2", "1>2", "1>3"};
 		for (int i = 0; i < 3; i++) {
+#ifdef METAMODULE
+			addParam(createParamCentered<SmallKnob>(mm2px(Vec(56.f, rowY[i])), module, EvansHowl::SYNC12_PARAM + i));
+#else
 			addParam(createParamCentered<CKSS>(mm2px(Vec(xXmod, rowY[i])), module, EvansHowl::SYNC12_PARAM + i));
+#endif
 			label(xXmod + 6.f, rowY[i] - 1.8f, xmodTop[i], 7.5f);
 			label(xXmod + 6.f, rowY[i] + 1.8f, xmodBottom[i], 7.5f);
 		}
 
-		// WAVEFORM SELECT: four buttons in a row, each with its LED above and its waveform below.
+		// WAVEFORM SELECT: four buttons in a row, each with its LED above and its waveform below. The
+		// knob version has a waveform knob in place of each button.
 		label(34.5f, 95.f, "WAVEFORM SELECT");
-		const float xButton[NUM_CHANNELS] = {12.f, 27.f, 42.f, 57.f};
+		static const float xButton[NUM_CHANNELS] = {12.f, 27.f, 42.f, 57.f};
 		for (int c = 0; c < NUM_CHANNELS; c++) {
 			addChild(createLightCentered<SmallLight<BrightBlueLight>>(mm2px(Vec(xButton[c], 100.f)), module, EvansHowl::CHANNEL_LIGHT + c));
-			addParam(createParamCentered<VCVButton>(mm2px(Vec(xButton[c], 106.5f)), module, EvansHowl::WAVE_PARAM + c));
-			addChild(new WaveDisplay(Vec(xButton[c], 114.f), module, c));
+			Vec pos = mm2px(Vec(xButton[c], 106.5f));
+			if (waveKnobs)
+				addParam(createParamCentered<SmallKnob>(pos, module, EvansHowl::WAVE_PARAM + c));
+			else
+				addParam(createParamCentered<VCVButton>(pos, module, EvansHowl::WAVE_PARAM + c));
 		}
+		addChild(new WaveDisplay(xButton, 114.f, module));
 
 		label(82.5f, 96.f, "MIX");
 		addOutput(createOutputCentered<PJ301MPort>(mm2px(Vec(82.5f, 105.f)), module, EvansHowl::MIX_OUTPUT));
@@ -694,18 +740,23 @@ struct EvansHowlWidget : ModuleWidget {
 		menu->addChild(new MenuSeparator);
 		for (int c = 0; c < NUM_CHANNELS; c++) {
 			menu->addChild(createSubmenuItem(string::f("Channel %d", c + 1), "", [=](Menu* menu) {
-				std::vector<std::string> names;
-				for (int w = 0; w < NUM_WAVES; w++)
-					names.push_back(c < 3 ? PULSE_NAMES[w] : WAVE4_MENU_NAMES[w]);
-				menu->addChild(createIndexSubmenuItem("Waveform", names,
-					[=]() { return module->wave[c]; },
-					[=](size_t w) { module->wave[c] = w; }));
+				// The knob version sets the waveform with its knobs and has no sequencer.
+				if (!module->waveKnobs) {
+					std::vector<std::string> names;
+					for (int w = 0; w < NUM_WAVES; w++)
+						names.push_back(c < 3 ? PULSE_NAMES[w] : WAVE4_MENU_NAMES[w]);
+					menu->addChild(createIndexSubmenuItem("Waveform", names,
+						[=]() { return module->wave[c]; },
+						[=](size_t w) { module->wave[c] = w; }));
+				}
 				menu->addChild(createBoolPtrMenuItem("Quantize to semitones", "", &module->quantize[c]));
-				menu->addChild(createBoolMenuItem("Sequencer", "",
-					[=]() { return module->seqOn[c]; },
-					[=](bool on) { module->seqOn[c] = on; module->seqStep[c] = 0; }));
-				menu->addChild(createMenuItem("Clear sequence", string::f("%d steps", module->seqLen[c]),
-					[=]() { module->clearSequence(c); }));
+				if (!module->waveKnobs) {
+					menu->addChild(createBoolMenuItem("Sequencer", "",
+						[=]() { return module->seqOn[c]; },
+						[=](bool on) { module->seqOn[c] = on; module->seqStep[c] = 0; }));
+					menu->addChild(createMenuItem("Clear sequence", string::f("%d steps", module->seqLen[c]),
+						[=]() { module->clearSequence(c); }));
+				}
 			}));
 		}
 	}
@@ -713,3 +764,18 @@ struct EvansHowlWidget : ModuleWidget {
 
 
 Model* modelEvansHowl = createModel<EvansHowl, EvansHowlWidget>("EvansHowl");
+
+
+#ifdef METAMODULE
+/** MetaModule only: Evan's Howl for players without the button expander. Each WAVEFORM SELECT
+button is a knob, and there is no settings mode or sequencer. It uses the same faceplate. */
+struct EvansHowlKnobs : EvansHowl {
+	EvansHowlKnobs() : EvansHowl(true) {}
+};
+
+struct EvansHowlKnobsWidget : EvansHowlWidget {
+	EvansHowlKnobsWidget(EvansHowlKnobs* module) : EvansHowlWidget(module, true) {}
+};
+
+Model* modelEvansHowlKnobs = createModel<EvansHowlKnobs, EvansHowlKnobsWidget>("EvansHowlKnobs");
+#endif

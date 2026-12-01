@@ -189,6 +189,8 @@ passes straight to OUT.
 
 ## Evan's Howl
 
+<img src="docs/evanshowl.png" alt="Evan's Howl panel in VCV Rack" width="300">
+
 Evan's Howl is a 20HP tribute to Mutable Instruments Edges: four little chiptune
 oscillators with a mixer. It follows Edges as closely as we could manage, but it isn't
 promised to be an exact replica.

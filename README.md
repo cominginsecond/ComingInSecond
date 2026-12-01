@@ -231,6 +231,10 @@ which one it's on.
 
 ### Settings and sequences
 
+Each channel has its own settings and its own sequence. Holding a channel's button picks
+that channel. Its own FREQ knob sets the notes, and its own GATE steps the sequence along
+(or the nearest patched GATE above it).
+
 Hold a channel's button for a second to open its settings. The four LEDs then show:
 
 - **Button 1:** quantize the channel to semitones, on or off.
@@ -245,7 +249,7 @@ sequence can be up to 8 notes long. It plays back relative to the first note, so
 still transpose it with FREQ and V/OCT, and each gate moves it on a step.
 
 You can also turn quantize and the sequence on or off, or clear a sequence, by
-right-clicking the module.
+right-clicking the module and opening that channel's submenu.
 
 ### Mix
 

@@ -25,16 +25,19 @@ static const float OUT_VOLTS = 5.f;
 static const float OUTPUT_COUPLING_HZ = 1.59f;
 
 static const char* PULSE_NAMES[NUM_WAVES] = {"50%", "66%", "75%", "87%", "95%", "PWM"};
-static const float PULSE_WIDTHS[NUM_WAVES - 1] = {0.5f, 0.66f, 0.75f, 0.87f, 0.95f};
+/** Fraction of the cycle that is high for each fixed width, as on Edges: the timer's compare value
+is pw/256 of the period with pw = 128, 85, 64, 32, 13. Edges names them by the other half (66% is a
+34% pulse), which sounds the same. */
+static const float PULSE_WIDTHS[NUM_WAVES - 1] = {128 / 256.f, 85 / 256.f, 64 / 256.f, 32 / 256.f, 13 / 256.f};
 static const int PWM_WAVE = NUM_WAVES - 1;
 
 /** Pulse width (fraction of the cycle that is high) for a CV in PWM mode, as on Edges v2: the MOD
 jack covers +/-5 V across the ADC, the firmware turns that into a width value of 0-255 clamped to
-6-250, and the high time is 1 - value/256. So 0 V is a square wave, and the pulse thins out
-evenly towards both ends: about 2.3% high at +5 V and 97.7% at -5 V. */
+6-250, and the high time is value/256. So 0 V is a square wave, and the pulse thins out evenly
+towards both ends: about 2.3% high at -5 V and 97.7% at +5 V. */
 static inline float pwmWidth(float cv) {
 	float value = clamp((cv + 5.f) / 10.f * 256.f, 6.f, 250.f);
-	return 1.f - value / 256.f;
+	return value / 256.f;
 }
 
 /** Channel 4's shapes, in the firmware's order. */
@@ -57,24 +60,32 @@ noises are 768 or 3327, and the pitched noise spans 512-3581. */
 static const float NES_NOISE_LEVEL = (3327.f - 2047.5f) / 2047.5f;
 
 
-/** A band-limited pulse wave: a phase accumulator with minBLEP-corrected edges. Supports hard
-sync at a point inside the sample.
+/** A band-limited pulse wave that works like an Edges timer channel: an XMEGA timer in dual-slope
+PWM mode, counting up from BOTTOM to TOP and back down. Phase 0 is BOTTOM and 0.5 is TOP. The output
+is set at BOTTOM and cleared on compare match, so it is high while the count is below the compare
+value: a pulse centred on BOTTOM, high for phase < w/2 and phase >= 1 - w/2.
 
-Gating works like the Edges timers: the gate is written to a buffered register that takes effect
-only at the start of the next cycle (a wrap or a sync reset), and a closed gate sets the pulse width
-to zero, which holds the output at a steady high level instead of cutting it to 0 V. The output
-coupling high-pass then drains that level away. */
+- Pulse width and gate are written to buffered registers that take effect at BOTTOM. A closed gate
+  writes a compare value of 0, which holds the output low.
+- topTau reports when the counter reached TOP, which is when Edges fires its sync interrupt.
+- restart() is the timer's RESTART command used for sync: the count goes back to BOTTOM, mid-pulse.
+
+Edges is not band-limited (its timers switch a pin at exact times), so the edges get minBLEPs. */
 struct PulseOsc {
 	float phase = 0.f;
 	dsp::MinBlepGenerator<16, 16, float> blep;
-	/** When the phase last wrapped during process(), as a fraction of the sample (0 to 1), or -1. */
-	float wrapTau = -1.f;
-	/** The gate in effect this cycle, and the one that takes over at the next cycle start. */
+	/** When the counter reached TOP during process(), as a fraction of the sample (0 to 1), or -1. */
+	float topTau = -1.f;
+	/** The width and gate in effect, and the buffered ones that take over at the next BOTTOM. */
+	float width = 0.5f;
 	bool gate = true;
+	float pendingWidth = 0.5f;
 	bool pendingGate = true;
 
-	float level(float width) const {
-		return (!gate || phase < width) ? 1.f : -1.f;
+	float levelAt(float ph) const {
+		if (!gate)
+			return -1.f;
+		return (ph < 0.5f * width || ph >= 1.f - 0.5f * width) ? 1.f : -1.f;
 	}
 
 	void insert(float tau, float jump) {
@@ -83,47 +94,61 @@ struct PulseOsc {
 			blep.insertDiscontinuity(clamp(tau - 1.f, -0.9999f, 0.f), jump);
 	}
 
-	/** Starts a new cycle at tau: latches the pending gate. The output is always high at the start
-	of a cycle. */
-	void startCycle(float tau, float width) {
-		float before = level(width);
+	/** Back to BOTTOM at tau, copying the buffered width and gate. */
+	void toBottom(float tau) {
+		float before = levelAt(phase);
 		gate = pendingGate;
+		width = pendingWidth;
 		phase = 0.f;
-		insert(tau, 1.f - before);
+		insert(tau, levelAt(0.f) - before);
 	}
 
-	/** Moves the phase from tau0 to tau1 (fractions of the current sample), adding the edges it
-	crosses. */
-	void advance(float tau0, float tau1, float dt, float width) {
-		float phase0 = phase;
-		float ph = phase0 + dt * (tau1 - tau0);
-		if (gate && phase0 < width && ph >= width)
-			insert(tau0 + (width - phase0) / dt, -2.f);
-		if (ph >= 1.f) {
-			float tau = tau0 + (1.f - phase0) / dt;
-			phase = 1.f;   // so level() reads the end of the old cycle
-			startCycle(tau, width);
-			wrapTau = tau;
-			ph -= 1.f;
-			if (gate && ph >= width)
-				insert(tau0 + (1.f + width - phase0) / dt, -2.f);
+	/** Moves from tau0 to tau1 (fractions of the current sample), handling each edge, TOP and BOTTOM
+	in order. */
+	void advance(float tau0, float tau1, float dt) {
+		float t = tau0;
+		for (int guard = 0; guard < 16; guard++) {
+			// The next point of interest after the current phase.
+			float fall = 0.5f * width, rise = 1.f - 0.5f * width;
+			float next = 1.f;
+			if (phase < rise)
+				next = rise;
+			if (phase < 0.5f)
+				next = 0.5f;
+			if (phase < fall)
+				next = fall;
+			float tNext = t + (next - phase) / dt;
+			if (tNext > tau1) {
+				phase += dt * (tau1 - t);
+				return;
+			}
+			t = tNext;
+			if (next >= 1.f) {
+				phase = 1.f;
+				toBottom(t);
+				continue;
+			}
+			float before = levelAt(phase);
+			phase = next;
+			insert(t, levelAt(phase) - before);
+			if (next == 0.5f)
+				topTau = t;
 		}
-		phase = ph;
 	}
 
-	/** One sample. syncTau is where a hard sync resets the phase (0 to 1), or negative for none.
-	Returns -1 to 1. */
-	float process(float dt, float width, float syncTau = -1.f) {
-		wrapTau = -1.f;
+	/** One sample. syncTau is where a sync restart happens (0 to 1), or negative for none. Returns
+	-1 to 1. */
+	float process(float dt, float syncTau = -1.f) {
+		topTau = -1.f;
 		if (syncTau >= 0.f) {
-			advance(0.f, syncTau, dt, width);
-			startCycle(syncTau, width);
-			advance(syncTau, 1.f, dt, width);
+			advance(0.f, syncTau, dt);
+			toBottom(syncTau);
+			advance(syncTau, 1.f, dt);
 		}
 		else {
-			advance(0.f, 1.f, dt, width);
+			advance(0.f, 1.f, dt);
 		}
-		return level(width) + blep.process();
+		return levelAt(phase) + blep.process();
 	}
 };
 
@@ -272,7 +297,7 @@ struct EvansHowl : Module {
 			configButton(WAVE_PARAM + i, n + " waveform (hold for settings)");
 			configInput(GATE_INPUT + i, n + " gate");
 			configInput(VOCT_INPUT + i, n + " 1V/octave pitch");
-			configInput(MOD_INPUT + i, i < 3 ? n + " FM (pulse width in PWM mode: 0 V square, +/-5 V thinnest)" : n + " FM");
+			configInput(MOD_INPUT + i, i < 3 ? n + " FM (pulse width in PWM mode: 0 V square, thinnest at +/-5 V)" : n + " FM");
 			configOutput(OUT_OUTPUT + i, n);
 			configLight(CHANNEL_LIGHT + i, n);
 		}
@@ -457,12 +482,14 @@ struct EvansHowl : Module {
 			float freq = clamp(dsp::FREQ_C4 * dsp::exp2_taylor5(clamp(pitch[c], -8.f, 8.f)), 1.f, maxFreq);
 			float dt = freq * args.sampleTime;
 			if (c < 3) {
-				float width = wave[c] == PWM_WAVE ? pwmWidth(pwmCv[c]) : PULSE_WIDTHS[wave[c]];
+				pulse[c].pendingWidth = wave[c] == PWM_WAVE ? pwmWidth(pwmCv[c]) : PULSE_WIDTHS[wave[c]];
+				pulse[c].pendingGate = gateOn[c];
+				// Sync: Edges restarts channel 2's timer from an interrupt on channel 1's timer
+				// reaching TOP, halfway through channel 1's cycle.
 				float syncTau = -1.f;
 				if (c == 1 && params[SYNC12_PARAM].getValue() > 0.f)
-					syncTau = pulse[0].wrapTau;
-				pulse[c].pendingGate = gateOn[c];
-				out[c] = pulse[c].process(dt, width, syncTau);
+					syncTau = pulse[0].topTau;
+				out[c] = pulse[c].process(dt, syncTau);
 			}
 			else {
 				// As on Edges, a closed gate outputs mid-scale (0 V) at once and freezes the
@@ -471,13 +498,13 @@ struct EvansHowl : Module {
 			}
 		}
 
-		// Ring modulation: the product of two square waves, as the hardware's XOR gate gives. It
-		// acts on the gated timer outputs, so with channel 1's gate closed (held high) channel 2 or
-		// 3 passes through unchanged, and with channel 2's closed, channel 1 comes through.
-		float ring2 = params[RING12_PARAM].getValue() > 0.f ? out[0] : 1.f;
-		float ring3 = params[RING13_PARAM].getValue() > 0.f ? out[0] : 1.f;
-		out[1] *= ring2;
-		out[2] *= ring3;
+		// Ring modulation: Edges XORs the timer outputs. With high = +1 and low = -1, XOR is minus
+		// the product. A closed gate holds a channel low, so with channel 1's gate closed channel 2
+		// or 3 passes through unchanged, and with channel 2's closed, channel 1 comes through.
+		if (params[RING12_PARAM].getValue() > 0.f)
+			out[1] = -out[0] * out[1];
+		if (params[RING13_PARAM].getValue() > 0.f)
+			out[2] = -out[0] * out[2];
 
 		float mix = 0.f;
 		for (int c = 0; c < NUM_CHANNELS; c++) {

@@ -221,7 +221,7 @@ the one above it. One gate and one pitch in row 1 can play all four channels.
 
 ### Waveform select
 
-Press a channel's button to step through its waveforms. The display above the button shows
+Press a channel's button to step through its waveforms. The display below the button shows
 which one it's on.
 
 - **Channels 1 to 3:** pulses of 50%, 66%, 75%, 87% and 95%, then PWM, where MOD sets
@@ -254,6 +254,18 @@ right-clicking the module and opening that channel's submenu.
 ### Mix
 
 **MIX** adds up every channel whose own OUT isn't patched, each at its LEVEL.
+
+### On the MetaModule
+
+The MetaModule has two versions of Evan's Howl. Pick the one that suits your setup.
+
+- **Evan's Howl** is for MetaModules with the button expander. It works just like the VCV
+  Rack version, with the four waveform buttons, settings and sequences.
+- **Evan's Howl Knobs** is for MetaModules without the button expander. Each channel's
+  waveform is set with a knob in place of its button, so there are no settings or
+  sequences. To quantize a channel to semitones, open the module's menu.
+
+In both versions, the XMOD switches are knobs. Turn one past halfway to switch it on.
 
 ## Installing
 

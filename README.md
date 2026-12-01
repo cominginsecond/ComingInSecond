@@ -195,6 +195,8 @@ promised to be an exact replica.
 
 Channels 1 to 3 are pulse waves. Channel 4 is a triangle, a sine or one of three noises.
 
+Evan's Howl is VCV Rack only for now. It isn't in the MetaModule build yet.
+
 ### Each channel
 
 Each of the four rows works the same way.

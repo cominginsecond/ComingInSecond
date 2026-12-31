@@ -123,6 +123,55 @@ using MediumKnob = RoundBlackKnob;
 #endif
 
 
+#ifndef METAMODULE
+/** Small knob that clicks from one stop to the next. detent gives the stop nearest to a value. The
+stops don't have to be evenly spaced, unlike Rack's own snapping. */
+struct DetentKnob : SmallKnob {
+	std::function<float(float)> detent;
+	/** Where the knob would be without the stops, so that small moves add up. */
+	float free = 0.f;
+	/** The stop it was left at. If it isn't there any more, something else has moved it. */
+	float shown = NAN;
+
+	void turn(std::function<void()> move) {
+		engine::ParamQuantity* pq = getParamQuantity();
+		if (!pq || !detent) {
+			move();
+			return;
+		}
+		float before = pq->getValue();
+		if (before != shown)
+			free = before;
+		pq->setValue(free);
+		float start = pq->getValue();
+		move();
+		float after = pq->getValue();
+		if (after == start) {
+			pq->setValue(before);
+			return;
+		}
+		free = after;
+		pq->setValue(detent(free));
+		shown = pq->getValue();
+	}
+	void onDragStart(const DragStartEvent& e) override {
+		shown = NAN;
+		SmallKnob::onDragStart(e);
+	}
+	void onDragMove(const DragMoveEvent& e) override {
+		turn([&]() { SmallKnob::onDragMove(e); });
+	}
+	void onHoverScroll(const HoverScrollEvent& e) override {
+		turn([&]() { SmallKnob::onHoverScroll(e); });
+	}
+	void onLeave(const LeaveEvent& e) override {
+		shown = NAN;
+		SmallKnob::onLeave(e);
+	}
+};
+#endif
+
+
 /** Vertical fader with a blue-lit handle. Rack's stock track is a black slot that disappears on our
 black panels, so this uses res/sliders/fader-track.svg (gray slot, light outline, tick marks).
 Create it with createLightParamCentered, passing a light for the handle's brightness. On

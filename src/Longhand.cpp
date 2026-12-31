@@ -68,6 +68,11 @@ static double knobToBeats(float x) {
 	return std::min((double) MAX_BEATS, BEATS_PER_BAR * std::round(beats / BEATS_PER_BAR));
 }
 
+/** The knob position in the middle of the length that x gives. */
+static float lengthDetent(float x) {
+	return std::log2(knobToBeats(x));
+}
+
 static std::string beatsText(double beats) {
 	double whole = std::round(beats);
 	if (std::fabs(beats - whole) > 1e-6)
@@ -405,6 +410,11 @@ struct Longhand : Module {
 	/** The speed set by the knob. */
 	float knobOctaves(int i) {
 		float x = params[SPEED_PARAM + i].getValue();
+		return lanes[i].sync ? std::round(x) : x;
+	}
+
+	/** SPEED clicks from one speed to the next, but only when synced. */
+	float speedDetent(int i, float x) {
 		return lanes[i].sync ? std::round(x) : x;
 	}
 

@@ -64,6 +64,12 @@ static std::string beatsText(double beats) {
 }
 
 
+/** The knob position in the middle of the length that x gives. */
+static float lengthDetent(float x) {
+	return std::log2(knobToBeats(x));
+}
+
+
 struct Shorthand : Module {
 	enum ParamId {
 		RECORD_KNOB_PARAM,
@@ -228,6 +234,13 @@ struct Shorthand : Module {
 		}
 	};
 
+	struct BpmQuantity : ParamQuantity {
+		std::string getDisplayValueString() override {
+			Shorthand* m = static_cast<Shorthand*>(module);
+			return m ? string::f("%g", m->bpm()) : "";
+		}
+	};
+
 	Shorthand() {
 		config(PARAMS_LEN, INPUTS_LEN, OUTPUTS_LEN, LIGHTS_LEN);
 		points.assign(MAX_POINTS, 0.f);
@@ -243,7 +256,7 @@ struct Shorthand : Module {
 		configSwitch(RANGE_PARAM, 0.f, NUM_RANGES - 1, 2.f, "Range", {"1 V", "2 V", "5 V", "10 V"});
 		configSwitch(COUNT_IN_PARAM, 0.f, 1.f, 0.f, "Count-in before recording", {"Off", "On"})->randomizeEnabled = false;
 		configSwitch(LOOP_REC_PARAM, 0.f, 1.f, 0.f, "Keep recording round the loop", {"Off", "On"})->randomizeEnabled = false;
-		configParam(BPM_PARAM, 30.f, 300.f, 120.f, "Tempo without a clock", " BPM")->randomizeEnabled = false;
+		configParam<BpmQuantity>(BPM_PARAM, 30.f, 300.f, 120.f, "Tempo without a clock", " BPM")->randomizeEnabled = false;
 		configParam(DEPTH_PARAM, 0.f, 1.f, 1.f, "Depth", "%", 0.f, 100.f)->smoothEnabled = true;
 		configInput(AMP_INPUT, "Amplitude CV (-10 V none, 0 V as set by DEPTH, +10 V full range)");
 		configInput(RESET_INPUT, "Reset trigger");
@@ -295,6 +308,41 @@ struct Shorthand : Module {
 		float x = params[SPEED_PARAM].getValue();
 		return sync ? std::round(x) : x;
 	}
+
+	/** SPEED clicks from one speed to the next, but only when synced. */
+	float speedDetent(float x) const {
+		return sync ? std::round(x) : x;
+	}
+
+	/** The tempo without a clock. The MetaModule's knobs have no detents, so there it is rounded here. */
+	float bpm() {
+		float x = params[BPM_PARAM].getValue();
+#if defined METAMODULE || defined SHORTHAND_LIKE_METAMODULE
+		x = std::round(x);
+#endif
+		return x;
+	}
+
+	/** What a knob is taken to be set to: the nearest stop, if it has them. */
+	float detented(int param, float x) const {
+		switch (param) {
+			case SPEED_PARAM: return speedDetent(x);
+			case LENGTH_PARAM: return lengthDetent(x);
+			case BPM_PARAM: return std::round(x);
+			default: return x;
+		}
+	}
+
+#ifdef METAMODULE
+	/** Where the MetaModule draws a knob, 0 to 1, so that it jumps from stop to stop. The value itself is
+	left alone: a patch sets SPEED before SYNC, so it isn't known yet whether SPEED has stops. */
+	float get_param(int id) const override {
+		if (id != SPEED_PARAM && id != LENGTH_PARAM && id != BPM_PARAM)
+			return Module::get_param(id);
+		const ParamQuantity* q = paramQuantities[id];
+		return (detented(id, params[id].getValue()) - q->minValue) / (q->maxValue - q->minValue);
+	}
+#endif
 
 	void setOctaves(float x) {
 		octaves = x;
@@ -538,12 +586,12 @@ struct Shorthand : Module {
 			awaitPulse = false;
 			pulseSeen = false;
 			oddGap = false;
-			pulsePeriod = 60.f / params[BPM_PARAM].getValue() / pulsesPerBeat;
+			pulsePeriod = 60.f / bpm() / pulsesPerBeat;
 			holdForPulse();
 		}
 		if (!clocked) {
 			if (running)
-				master += dt * params[BPM_PARAM].getValue() / 60.0;
+				master += dt * bpm() / 60.0;
 			return;
 		}
 
@@ -897,7 +945,7 @@ struct Shorthand : Module {
 		outputs[CLICK_OUTPUT].setVoltage(processClick(dt));
 
 		followSpeedKnob(before);
-		double freeStep = dt * params[BPM_PARAM].getValue() / 60.0 * speed;
+		double freeStep = dt * bpm() / 60.0 * speed;
 		bool moving = running && !held();
 		if (moving && !sync)
 			travelled += freeStep;
@@ -984,6 +1032,93 @@ static const bool SMALL_SCREEN = false;
 #endif
 
 
+/** A letter as lines on a grid 4 wide and 6 high, from the top left. Each pair of digits is a point,
+and a space starts a new line. */
+static const char* letterLines(char c) {
+	switch (c) {
+		case '0': case 'O': return "103041453616050110";
+		case '1': return "112026";
+		case '2': return "01103041420646";
+		case '3': return "0110304142334445361605 1333";
+		case '4': return "36300444";
+		case '5': return "4000023243453606";
+		case '6': return "30100105163645443303";
+		case '7': return "004016";
+		case '8': return "103041423313020110 1304051636454433";
+		case '9': return "43130201103041453616";
+		case 'A': return "062046 1434";
+		case 'B': return "06003041423303 3344453606";
+		case 'C': return "4130100105163645";
+		case 'D': return "00204244260600";
+		case 'E': return "40000646 0333";
+		case 'F': return "400006 0333";
+		case 'G': return "41301001051636454323";
+		case 'I': return "0006";
+		case 'K': return "0006 4004 1346";
+		case 'L': return "000646";
+		case 'N': return "06004640";
+		case 'P': return "06003041423303";
+		case 'R': return "06003041423303 2346";
+		case 'S': return "413010010213334445361605";
+		case 'T': return "0040 2026";
+		case 'U': return "000516364540";
+		case 'W': return "0016223640";
+		case 'Y': return "002340 2326";
+		case 'x': return "0246 4206";
+		case '/': return "4006";
+		case '+': return "0343 2125";
+		case '-': return "0333";
+		case '.': return "0506";
+		default: return "";
+	}
+}
+
+
+/** Writes with lines instead of a font. The MetaModule leaves a font's text behind when its patch view
+is closed and opened again, so new text would show on top of the old. Lines are cleared every time. */
+static void drawLetters(NVGcontext* vg, float x, float y, const std::string& s, float size, NVGcolor color, int align) {
+	const float unit = size * 0.14f, across = unit * 0.8f, gap = unit * 1.8f;
+	auto widthOf = [&](char c) {
+		int widest = c == ' ' ? 2 : 0;
+		for (const char* p = letterLines(c); *p; p += *p == ' ' ? 1 : 2) {
+			if (*p != ' ')
+				widest = std::max(widest, *p - '0');
+		}
+		return widest * across;
+	};
+	float width = -gap;
+	for (char c : s)
+		width += widthOf(c) + gap;
+	if (align & NVG_ALIGN_CENTER)
+		x -= width / 2;
+	else if (align & NVG_ALIGN_RIGHT)
+		x -= width;
+	nvgBeginPath(vg);
+	for (char c : s) {
+		bool start = true;
+		for (const char* p = letterLines(c); *p;) {
+			if (*p == ' ') {
+				start = true;
+				p++;
+				continue;
+			}
+			float px = x + (p[0] - '0') * across, py = y + (p[1] - '0' - 3) * unit;
+			if (start)
+				nvgMoveTo(vg, px, py);
+			else
+				nvgLineTo(vg, px, py);
+			start = false;
+			p += 2;
+		}
+		x += widthOf(c) + gap;
+	}
+	nvgStrokeColor(vg, color);
+	// The MetaModule thins wide lines when it shrinks them, so the large words ask for more.
+	nvgStrokeWidth(vg, size * (size > 50.f ? 0.18f : 0.12f));
+	nvgStroke(vg);
+}
+
+
 struct Screen : TransparentWidget {
 	Shorthand* module;
 	const float strip = mm2px(9.f);
@@ -1001,6 +1136,10 @@ struct Screen : TransparentWidget {
 	}
 
 	static void text(NVGcontext* vg, float x, float y, std::string s, float size, NVGcolor color, int align) {
+		if (SMALL_SCREEN) {
+			drawLetters(vg, x, y, s, size, color, align);
+			return;
+		}
 		std::shared_ptr<window::Font> font = loadPanelFont();
 		if (!font || font->handle < 0)
 			return;
@@ -1201,13 +1340,22 @@ struct Screen : TransparentWidget {
 		std::string lengthText = beatsText(beats());
 		for (char& c : lengthText)
 			c = std::toupper(c);
+		std::string speedText = module ? module->speedText() : "x1";
+		int direction = module ? module->direction : 0;
+		if (SMALL_SCREEN) {
+			// Fewer of them, further apart, since the MetaModule can show the whole module at half size.
+			text(vg, box.size.x * 0.5f, y, lengthText, 16.f, plain, NVG_ALIGN_CENTER);
+			text(vg, box.size.x * 0.75f, y, speedText, 16.f, plain, NVG_ALIGN_CENTER);
+			drawArrow(vg, box.size.x * 0.94f, y, direction, plain);
+			return;
+		}
 		text(vg, box.size.x * 0.37f, y, lengthText, 16.f, plain, NVG_ALIGN_CENTER);
-		text(vg, box.size.x * 0.505f, y, module ? module->speedText() : "x1", 16.f, plain, NVG_ALIGN_CENTER);
-		drawArrow(vg, box.size.x * 0.61f, y, module ? module->direction : 0, plain);
+		text(vg, box.size.x * 0.505f, y, speedText, 16.f, plain, NVG_ALIGN_CENTER);
+		drawArrow(vg, box.size.x * 0.61f, y, direction, plain);
 		text(vg, box.size.x * 0.74f, y, !module || module->sync ? "SYNC" : "FREE", 16.f, plain, NVG_ALIGN_CENTER);
 		int volts = (int) RANGES[module ? module->range : 2];
 		bool bipolar = !module || module->bipolar;
-		text(vg, box.size.x * 0.9f, y, string::f(!bipolar ? "0-%d V" : SMALL_SCREEN ? "+/-%d V" : "\u00b1%d V", volts), 16.f, plain, NVG_ALIGN_CENTER);
+		text(vg, box.size.x * 0.9f, y, string::f(bipolar ? "\u00b1%d V" : "0-%d V", volts), 16.f, plain, NVG_ALIGN_CENTER);
 	}
 
 	void drawCountIn(NVGcontext* vg) {
@@ -1215,15 +1363,13 @@ struct Screen : TransparentWidget {
 			return;
 		std::string s = "READY";
 		float size = 30.f;
-		// The MetaModule keeps the size of the first text drawn in each place, so the small text has its own.
-		float y = strip + (box.size.y - strip) / 2 + (SMALL_SCREEN ? 6.f : 0.f);
+		float y = strip + (box.size.y - strip) / 2;
 		if (module->waitingForClock()) {
 			s = "WAITING FOR CLOCK";
 		}
 		else if (module->counting && !module->beforeCount()) {
 			s = std::to_string(module->countInNumber());
 			size = 100.f;
-			y = strip + (box.size.y - strip) / 2;
 		}
 		text(vg, box.size.x / 2, y, s, size, COLOR_REC, NVG_ALIGN_CENTER);
 	}
@@ -1256,7 +1402,6 @@ struct Screen : TransparentWidget {
 				stateChanged = now;
 			shownState = state;
 		}
-		// Leave the count-in alone. On the MetaModule, even blank text here would replace its numbers.
 		if (!state.empty() && now - stateChanged < 1.0)
 			text(vg, box.size.x / 2, strip + (box.size.y - strip) / 2, state, 100.f, color, NVG_ALIGN_CENTER);
 	}
@@ -1394,13 +1539,25 @@ struct ShorthandWidget : ModuleWidget {
 			addParam(createParamCentered<SmallKnob>(mm2px(Vec(column(c), y)), module, param));
 		};
 
+		// Clicks from one stop to the next. On the MetaModule the values still move in steps.
+		auto detentKnob = [&](int c, float y, float labelY, int param, std::string name, std::function<float(float)> detent) {
+#ifdef METAMODULE
+			knob(c, y, labelY, param, name);
+#else
+			label(column(c), labelY, name);
+			DetentKnob* k = createParamCentered<DetentKnob>(mm2px(Vec(column(c), y)), module, param);
+			k->detent = detent;
+			addParam(k);
+#endif
+		};
+
 		label(15.5f, label1, "RECORD", 11.2f);
 		addParam(createParamCentered<RecordKnob>(mm2px(Vec(15.5f, 105.2f)), module, Shorthand::RECORD_KNOB_PARAM));
 
-		knob(1, row1, label1, Shorthand::SPEED_PARAM, "SPEED");
+		detentKnob(1, row1, label1, Shorthand::SPEED_PARAM, "SPEED", [=](float x) { return module->speedDetent(x); });
 		toggle(column(2), row1, label1, Shorthand::SYNC_PARAM, "SYNC");
 		knob(3, row1, label1, Shorthand::DIR_PARAM, "DIR");
-		knob(4, row1, label1, Shorthand::LENGTH_PARAM, "LENGTH");
+		detentKnob(4, row1, label1, Shorthand::LENGTH_PARAM, "LENGTH", lengthDetent);
 		toggle(column(5), row1, label1, Shorthand::POLARITY_PARAM, "POLARITY", false);
 		knob(6, row1, label1, Shorthand::RANGE_PARAM, "RANGE");
 
@@ -1414,7 +1571,7 @@ struct ShorthandWidget : ModuleWidget {
 		addChild(createLightCentered<SmallLight<RedLight>>(mm2px(Vec(x + 15.f, row2 + 4.f)), module, Shorthand::REC_LIGHT));
 		toggle(column(3), row2, label2, Shorthand::COUNT_IN_PARAM, "COUNT-IN");
 		toggle(column(4), row2, label2, Shorthand::LOOP_REC_PARAM, "LOOP REC");
-		knob(5, row2, label2, Shorthand::BPM_PARAM, "BPM");
+		detentKnob(5, row2, label2, Shorthand::BPM_PARAM, "BPM", [](float x) { return std::round(x); });
 		knob(6, row2, label2, Shorthand::DEPTH_PARAM, "DEPTH");
 
 		auto input = [&](int c, float y, float labelY, int id, std::string name) {

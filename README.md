@@ -292,10 +292,10 @@ drawing on it.
 
 | Control | What it does |
 |---|---|
-| **SPEED** | How fast the lane plays, from 1/16 speed to 16 times. When SYNC is on, it steps through halves and doubles, and each change starts on the next beat. The lane carries on from where it is. |
+| **SPEED** | How fast the lane plays, from 1/16 speed to 16 times. When SYNC is on, the knob clicks through halves and doubles, and each change starts on the next beat. The lane carries on from where it is. |
 | **SYNC** | Keeps the lane in time with the clock, or lets it run freely. |
 | **DIR** | Forward, backward, or back and forth. Playback turns around right where it is. |
-| **LENGTH** | How long the lane is before it repeats, from 1 beat to 64 bars. Playback stays where it is when you change it, unless that spot is past the new end. |
+| **LENGTH** | How long the lane is before it repeats, from 1 beat to 64 bars. The knob clicks from one length to the next: whole beats up to 4 bars, then whole bars. Playback stays where it is when you change it, unless that spot is past the new end. |
 | **BI/UNI** | Bipolar swings above and below 0 V, with 0 V in the middle of the lane. Unipolar only goes up from 0 V, at the bottom, and cuts off anything you drew below it. |
 | **RANGE** | How many volts the lane covers: 1, 2, 5 or 10 V. Click to step through them. A small range gives you more room to draw small movements. It doesn't change the voltages you've drawn, but anything outside the range is cut off flat. Widen it again and it comes back. |
 | **DEPTH** | The size of the whole shape, from full down to nothing. When it's turned down, the screen shows the smaller shape with your drawing faintly behind it. |
@@ -355,7 +355,7 @@ RECORD KNOB.
 |---|---|
 | **CLOCK** | Sets the tempo from an external clock. It expects one pulse per beat, and other rates are in the right-click menu. |
 | **RESET** | Sends all four lanes back to the start. |
-| **BPM** | The tempo when CLOCK isn't patched. Lanes with SYNC off always follow this knob. |
+| **BPM** | The tempo when CLOCK isn't patched. The knob moves in whole BPM. Lanes with SYNC off always follow this knob. |
 | **CLICK** | A metronome click for the count-in. Patch it to your mixer to hear it. |
 
 ### Getting around the screen
@@ -417,14 +417,14 @@ so far.
 
 | Control | What it does |
 |---|---|
-| **SPEED** | How fast it plays, from 1/16 speed to 16 times. When SYNC is on, it steps through halves and doubles, and each change starts on the next beat. |
+| **SPEED** | How fast it plays, from 1/16 speed to 16 times. When SYNC is on, the knob clicks through halves and doubles, and each change starts on the next beat. |
 | **SYNC** | Keeps it in time with the clock, or lets it run freely. |
 | **DIR** | Forward, backward, or back and forth. |
-| **LENGTH** | How long it is before it repeats, from 1 beat to 64 bars. |
+| **LENGTH** | How long it is before it repeats, from 1 beat to 64 bars. The knob clicks from one length to the next: whole beats up to 4 bars, then whole bars. |
 | **POLARITY** | **BI** swings above and below 0 V. **UNI** only goes up from 0 V. |
 | **RANGE** | How many volts it covers: 1, 2, 5 or 10 V. A smaller range cuts off anything you recorded outside it. Widen it again and it comes back. |
 | **DEPTH** | The size of the whole shape, from full down to nothing. |
-| **BPM** | The tempo when CLOCK isn't patched. With SYNC off, it always follows this knob. |
+| **BPM** | The tempo when CLOCK isn't patched. The knob moves in whole BPM. With SYNC off, it always follows this knob. |
 
 ### Inputs and outputs
 

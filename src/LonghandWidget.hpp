@@ -1306,6 +1306,11 @@ struct LonghandWidget : ModuleWidget {
 	void knob(float xMm, float yMm, int param) {
 		addParam(createParamCentered<SmallKnob>(mm2px(Vec(xMm, yMm)), module, param));
 	}
+	void detentKnob(float xMm, float yMm, int param, std::function<float(float)> detent) {
+		DetentKnob* k = createParamCentered<DetentKnob>(mm2px(Vec(xMm, yMm)), module, param);
+		k->detent = detent;
+		addParam(k);
+	}
 	void jackIn(float xMm, float yMm, int input) {
 		addInput(createInputCentered<PJ301MPort>(mm2px(Vec(xMm, yMm)), module, input));
 	}
@@ -1348,7 +1353,7 @@ struct LonghandWidget : ModuleWidget {
 			button(xSelect, y, 8.4f, Longhand::SELECT_PARAM + i, [=]() {
 				return Face{string::f("%d", i + 1), FaceButton::NONE, module ? module->selected == i : i == 0, LANE_COLORS[i]};
 			});
-			knob(xSpeed, y, Longhand::SPEED_PARAM + i);
+			detentKnob(xSpeed, y, Longhand::SPEED_PARAM + i, [=](float x) { return module->speedDetent(i, x); });
 			button(xSync, y, 8.4f, Longhand::SYNC_PARAM + i, [=]() {
 				return Face{"", FaceButton::NOTE, !module || module->lanes[i].sync, COLOR_BLUE};
 			});
@@ -1356,7 +1361,7 @@ struct LonghandWidget : ModuleWidget {
 				int d = module ? module->lanes[i].direction : 0;
 				return Face{"", d == Longhand::FORWARD ? FaceButton::RIGHT : d == Longhand::BACKWARD ? FaceButton::LEFT : FaceButton::BOTH, true, COLOR_BLUE};
 			});
-			knob(xLength, y, Longhand::LENGTH_PARAM + i);
+			detentKnob(xLength, y, Longhand::LENGTH_PARAM + i, lengthDetent);
 			button(xPolarity, y, 8.4f, Longhand::POLARITY_PARAM + i, [=]() {
 				bool bipolar = module ? module->lanes[i].bipolar : i != 1;
 				return Face{bipolar ? "BI" : "UNI", FaceButton::NONE, true, COLOR_BLUE};
@@ -1402,7 +1407,7 @@ struct LonghandWidget : ModuleWidget {
 		label(24.f, labelY, "RESET");
 		jackIn(24.f, y, Longhand::RESET_INPUT);
 		label(38.f, labelY, "BPM");
-		knob(38.f, y, Longhand::BPM_PARAM);
+		detentKnob(38.f, y, Longhand::BPM_PARAM, [](float x) { return std::round(x); });
 		label(52.f, labelY, "CLICK");
 		addOutput(createOutputCentered<PJ301MPort>(mm2px(Vec(52.f, y)), module, Longhand::CLICK_OUTPUT));
 

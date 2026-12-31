@@ -24,4 +24,9 @@
   <!-- waveform select | mix output -->
   <rect x="2" y="91" width="65.4" height="28.5" rx="1.2" fill="#8dbcae"/>
   <rect x="68.2" y="91" width="31.4" height="28.5" rx="1.2" fill="#ece3cc"/>
+  <!-- sockets behind the lights, so they show on the block -->
+  <circle cx="12" cy="100" r="1.7" fill="#14201f"/>
+  <circle cx="27" cy="100" r="1.7" fill="#14201f"/>
+  <circle cx="42" cy="100" r="1.7" fill="#14201f"/>
+  <circle cx="57" cy="100" r="1.7" fill="#14201f"/>
 </svg>

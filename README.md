@@ -529,15 +529,14 @@ metamodule/bake-panels.sh
 The MetaModule build compiles the same source as the VCV build. MetaModule-specific
 code is behind `#ifdef METAMODULE`. On MetaModule, the piano keys are image-based
 switches, because the MetaModule draws param widgets itself. The LENGTH knob there is a
-silver image (`res/knobs/silver-knob.svg`), so it stands out on the black panel on the
-small screen.
+plain black image (`res/knobs/dark-knob.svg`), drawn to stay clear on the small screen.
 
 ### Adding a module
 
 All Coming in Second modules live in this one plugin. To add one:
 
 1. Write `src/<Module>.cpp`. Include `house_style.hpp` there for the shared colors,
-   labels, font, blue LEDs, knobs and screws.
+   labels, font, LEDs, knobs and screws.
 2. Draw the panel as `res/<Module>.svg`.
 3. Declare the model in `src/plugin.hpp`, and register it in `src/plugin.cpp`.
 4. Add the module to `modules` in `plugin.json`, and to `MetaModuleIncludedModules`

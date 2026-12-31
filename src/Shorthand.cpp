@@ -1450,12 +1450,12 @@ struct TwoWaySwitch : app::SvgSwitch {
 
 
 #if defined METAMODULE || defined SHORTHAND_LIKE_METAMODULE
-/** The record knob, in the same silver as the MetaModule's other knobs. */
+/** The record knob, in the same style as the MetaModule's other knobs. */
 struct RecordKnob : app::SvgKnob {
 	RecordKnob() {
 		minAngle = -0.83f * M_PI;
 		maxAngle = 0.83f * M_PI;
-		setSvg(Svg::load(asset::plugin(pluginInstance, "res/knobs/silver-knob-large.svg")));
+		setSvg(Svg::load(asset::plugin(pluginInstance, "res/knobs/dark-knob-large.svg")));
 	}
 };
 #else

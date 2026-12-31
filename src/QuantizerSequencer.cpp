@@ -231,14 +231,18 @@ struct PianoKey : app::SvgSwitch {
 	int note = 0;
 
 	void initFrames() {
-		const char* color = IS_BLACK[note] ? "black" : "white";
+		// The white keys are cut away under the black keys next to them, since the MetaModule draws
+		// the keys that are mapped on top of the others. Going up in pitch goes up the panel.
+		bool above = note + 1 < NUM_NOTES && IS_BLACK[note + 1];
+		bool below = note > 0 && IS_BLACK[note - 1];
+		const char* color = IS_BLACK[note] ? "black" : above && below ? "white-both" : above ? "white-above" : "white-below";
 		this->addFrame(Svg::load(asset::plugin(pluginInstance, string::f("res/keys/%s-off.svg", color))));
 		this->addFrame(Svg::load(asset::plugin(pluginInstance, string::f("res/keys/%s-on.svg", color))));
 	}
 };
 
 
-/** Draws on top of the keyboard: the white dot on the note being output, and darkening over
+/** Draws on top of the keyboard: the white dot on the note being output, and the panel colour over
 columns past the sequence length. */
 template <int NUM_STEPS>
 struct KeyboardOverlay : TransparentWidget {
@@ -259,7 +263,7 @@ struct KeyboardOverlay : TransparentWidget {
 			Rect top = keyRect[s][NUM_NOTES - 1];
 			nvgBeginPath(args.vg);
 			nvgRect(args.vg, top.pos.x, top.pos.y, bottom.size.x, bottom.pos.y + bottom.size.y - top.pos.y);
-			nvgFillColor(args.vg, nvgRGBA(0x00, 0x00, 0x00, 0xb0));
+			nvgFillColor(args.vg, nvgTransRGBA(COLOR_PANEL, 0xb0));
 			nvgFill(args.vg);
 		}
 

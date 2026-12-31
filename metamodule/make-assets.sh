@@ -15,14 +15,14 @@ px() { awk -v mm="$1" -v k="$PX_PER_MM" 'BEGIN { printf "%d", mm * k + 0.5 }'; }
 # them with VCV Rack, so the labels and icons drawn in code are baked in.
 
 # Key frames, sized to the key widgets (white 9.5 x 7 mm, black 5.8 x 4.4 mm).
-for k in white-off white-on; do
+for k in white-{above,below,both}-{off,on}; do
 	rsvg-convert -w "$(px 9.5)" -h "$(px 7)" "$RES/keys/$k.svg" -o "$OUT/keys/$k.png"
 done
 for k in black-off black-on; do
 	rsvg-convert -w "$(px 5.8)" -h "$(px 4.4)" "$RES/keys/$k.svg" -o "$OUT/keys/$k.png"
 done
 
-# Silver knob faces (MetaModule only), each rendered at its own size in mm. The MetaModule
+# Knob faces (MetaModule only), each rendered at its own size in mm. The MetaModule
 # rotates these images.
 mkdir -p "$OUT/knobs"
 for knob in "$RES"/knobs/*.svg; do

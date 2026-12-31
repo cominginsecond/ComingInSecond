@@ -19,16 +19,16 @@ static const NVGcolor COLOR_PANEL = nvgRGB(0x20, 0x3a, 0x3e);     // the panel i
 static const NVGcolor COLOR_CORAL = nvgRGB(0xd9, 0x8a, 0x72);     // the coral blocks
 static const NVGcolor COLOR_INK = nvgRGB(0x14, 0x20, 0x1f);       // labels and drawings on the blocks
 static const NVGcolor COLOR_CREAM = nvgRGB(0xec, 0xe3, 0xcc);     // labels on the bare panel, lit buttons
-static const NVGcolor COLOR_LED = nvgRGB(0x8f, 0xf0, 0xd8);       // LEDs
+static const NVGcolor COLOR_LED = nvgRGB(0x3f, 0xe0, 0xbf);       // LEDs. On a block, draw a dark socket behind them in the SVG
 static const NVGcolor COLOR_LIT = nvgRGB(0x74, 0xc9, 0xb3);       // lit keys
-static const NVGcolor COLOR_LIT_DARK = nvgRGB(0x2f, 0x9c, 0x86);  // lit controls on dark parts
+static const NVGcolor COLOR_LIT_DARK = nvgRGB(0x1c, 0x7a, 0x68);  // lit controls on dark parts
 
 // Text sizes (px).
 static constexpr float TITLE_SIZE = 15.f;
 static constexpr float LABEL_SIZE = 10.f;
 
 
-/** Pale seafoam LED. */
+/** Mint LED. */
 template <typename TBase = GrayModuleLightWidget>
 struct TSeafoamLight : TBase {
 	TSeafoamLight() {
@@ -130,32 +130,31 @@ struct PanelLabel : PanelArt {
 
 
 #ifdef METAMODULE
-/** Silver metallic knobs for the MetaModule, where the stock black knobs are hard to see on the
-black panel. The SDK maps res/knobs/NAME.svg to metamodule/assets/knobs/NAME.png. */
-struct SilverKnob : app::SvgKnob {
-	SilverKnob() {
+/** Plain black knobs for the MetaModule, drawn to stay clear on its small screen. The SDK maps res/knobs/NAME.svg to metamodule/assets/knobs/NAME.png. */
+struct DarkKnob : app::SvgKnob {
+	DarkKnob() {
 		minAngle = -0.83f * M_PI;
 		maxAngle = 0.83f * M_PI;
 	}
 };
-struct SmallSilverKnob : SilverKnob {
-	SmallSilverKnob() {
-		setSvg(Svg::load(asset::plugin(pluginInstance, "res/knobs/silver-knob.svg")));
+struct SmallDarkKnob : DarkKnob {
+	SmallDarkKnob() {
+		setSvg(Svg::load(asset::plugin(pluginInstance, "res/knobs/dark-knob.svg")));
 	}
 };
-struct MediumSilverKnob : SilverKnob {
-	MediumSilverKnob() {
-		setSvg(Svg::load(asset::plugin(pluginInstance, "res/knobs/silver-knob-medium.svg")));
+struct MediumDarkKnob : DarkKnob {
+	MediumDarkKnob() {
+		setSvg(Svg::load(asset::plugin(pluginInstance, "res/knobs/dark-knob-medium.svg")));
 	}
 };
-/** Small knob (9 mm on MetaModule): silver on MetaModule, the stock small black knob in VCV Rack. */
-using SmallKnob = SmallSilverKnob;
-/** Medium knob (10 mm on MetaModule): silver on MetaModule, the stock black knob in VCV Rack. */
-using MediumKnob = MediumSilverKnob;
+/** Small knob (9 mm on MetaModule): our own on MetaModule, the stock small black knob in VCV Rack. */
+using SmallKnob = SmallDarkKnob;
+/** Medium knob (10 mm on MetaModule): our own on MetaModule, the stock black knob in VCV Rack. */
+using MediumKnob = MediumDarkKnob;
 #else
-/** Small knob: silver on MetaModule, the stock small black knob in VCV Rack. */
+/** Small knob: our own on MetaModule, the stock small black knob in VCV Rack. */
 using SmallKnob = RoundSmallBlackKnob;
-/** Medium knob: silver on MetaModule, the stock black knob in VCV Rack. */
+/** Medium knob: our own on MetaModule, the stock black knob in VCV Rack. */
 using MediumKnob = RoundBlackKnob;
 #endif
 

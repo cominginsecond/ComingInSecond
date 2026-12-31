@@ -13,4 +13,7 @@
   <!-- input | output -->
   <rect x="2" y="99.5" width="26.8" height="21.5" rx="1.2" fill="none" stroke="#4a6a6c" stroke-width="0.35"/>
   <rect x="29.8" y="99.5" width="19" height="21.5" rx="1.2" fill="#ece3cc"/>
+  <!-- sockets behind the lights, so they show on the block -->
+  <circle cx="14" cy="94.5" r="1.7" fill="#14201f"/>
+  <circle cx="34" cy="94.5" r="1.7" fill="#14201f"/>
 </svg>

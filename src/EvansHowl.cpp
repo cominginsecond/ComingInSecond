@@ -710,8 +710,9 @@ struct EvansHowlWidget : ModuleWidget {
 #else
 			addParam(createParamCentered<CKSS>(mm2px(Vec(xXmod, rowY[i])), module, EvansHowl::SYNC12_PARAM + i));
 #endif
-			label(xXmod + 6.f, rowY[i] - 1.8f, xmodTop[i], 7.5f);
-			label(xXmod + 6.f, rowY[i] + 1.8f, xmodBottom[i], 7.5f);
+			// Far enough right to clear the knobs on the MetaModule.
+			label(xXmod + 7.5f, rowY[i] - 1.8f, xmodTop[i], 7.5f);
+			label(xXmod + 7.5f, rowY[i] + 1.8f, xmodBottom[i], 7.5f);
 		}
 
 		// WAVEFORM SELECT: four buttons in a row, each with its LED above and its waveform below. The

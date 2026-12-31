@@ -15,4 +15,6 @@
   <rect x="47" y="63.5" width="20.62" height="16.5" rx="1.2" fill="#ece3cc"/>
   <!-- mix faders -->
   <rect x="3.5" y="81" width="64.12" height="42" rx="1.2" fill="#dcc684"/>
+  <!-- sockets behind the lights, so they show on the block -->
+  <circle cx="64.12" cy="67.5" r="1.7" fill="#14201f"/>
 </svg>

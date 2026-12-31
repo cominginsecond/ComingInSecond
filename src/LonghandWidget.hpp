@@ -1251,8 +1251,9 @@ struct SelectedOutline : TransparentWidget {
 			Vec pos = mm2px(r.pos), size = mm2px(r.size);
 			nvgBeginPath(args.vg);
 			nvgRoundedRect(args.vg, pos.x, pos.y, size.x, size.y, 6.f);
-			nvgStrokeColor(args.vg, LANE_COLORS[i]);
-			nvgStrokeWidth(args.vg, 1.4f);
+			// Coral, like the record controls: recording goes to this lane.
+			nvgStrokeColor(args.vg, nvgRGB(0xff, 0x8a, 0x68));
+			nvgStrokeWidth(args.vg, 2.6f);
 			nvgStroke(args.vg);
 		}
 	}
@@ -1355,21 +1356,21 @@ struct LonghandWidget : ModuleWidget {
 			});
 			detentKnob(xSpeed, y, Longhand::SPEED_PARAM + i, [=](float x) { return module->speedDetent(i, x); });
 			button(xSync, y, 8.4f, Longhand::SYNC_PARAM + i, [=]() {
-				return Face{"", FaceButton::NOTE, !module || module->lanes[i].sync, COLOR_BLUE};
+				return Face{"", FaceButton::NOTE, !module || module->lanes[i].sync, COLOR_CREAM};
 			});
 			button(xDir, y, 8.4f, Longhand::DIR_PARAM + i, [=]() {
 				int d = module ? module->lanes[i].direction : 0;
-				return Face{"", d == Longhand::FORWARD ? FaceButton::RIGHT : d == Longhand::BACKWARD ? FaceButton::LEFT : FaceButton::BOTH, true, COLOR_BLUE};
+				return Face{"", d == Longhand::FORWARD ? FaceButton::RIGHT : d == Longhand::BACKWARD ? FaceButton::LEFT : FaceButton::BOTH, true, COLOR_CREAM};
 			});
 			detentKnob(xLength, y, Longhand::LENGTH_PARAM + i, lengthDetent);
 			button(xPolarity, y, 8.4f, Longhand::POLARITY_PARAM + i, [=]() {
 				bool bipolar = module ? module->lanes[i].bipolar : i != 1;
-				return Face{bipolar ? "BI" : "UNI", FaceButton::NONE, true, COLOR_BLUE};
+				return Face{bipolar ? "BI" : "UNI", FaceButton::NONE, true, COLOR_CREAM};
 			});
 			button(xRange, y, 10.f, Longhand::RANGE_PARAM + i, [=]() {
 				bool bipolar = module ? module->lanes[i].bipolar : i != 1;
 				int volts = module ? (int) module->rangeVolts(i) : 5;
-				return Face{string::f(bipolar ? "\u00b1%d V" : "%d V", volts), FaceButton::NONE, false, COLOR_BLUE};
+				return Face{string::f(bipolar ? "\u00b1%d V" : "%d V", volts), FaceButton::NONE, false, COLOR_CREAM};
 			})->momentary = false;
 			knob(xDepth, y, Longhand::DEPTH_PARAM + i);
 			jackIn(xAmp, y, Longhand::AMP_INPUT + i);
@@ -1435,7 +1436,7 @@ struct LonghandWidget : ModuleWidget {
 		label(161.f, labelY, "COUNT-IN");
 		button(161.f, y, 15.f, Longhand::COUNT_IN_PARAM, [=]() {
 			bool on = module && module->countIn;
-			return Face{!on ? "OFF" : module->countInBars == 1 ? "1 BAR" : "2 BARS", FaceButton::NONE, on, COLOR_BLUE};
+			return Face{!on ? "OFF" : module->countInBars == 1 ? "1 BAR" : "2 BARS", FaceButton::NONE, on, COLOR_CREAM};
 		});
 		label(183.f, 110.6f, "RECORD", LABEL_SIZE);
 		label(183.f, 114.8f, "MODE", LABEL_SIZE);
@@ -1452,7 +1453,7 @@ struct LonghandWidget : ModuleWidget {
 		knob(286.f, y, Longhand::SCROLL_PARAM);
 		label(310.f, labelY, "VIEW");
 		button(310.f, y, 17.f, Longhand::VIEW_PARAM, [=]() {
-			return Face{module && module->expanded ? "1 LANE" : "4 LANES", FaceButton::NONE, true, COLOR_BLUE};
+			return Face{module && module->expanded ? "1 LANE" : "4 LANES", FaceButton::NONE, true, COLOR_CREAM};
 		});
 
 		stripForPanelBaking(this);

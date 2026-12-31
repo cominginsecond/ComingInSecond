@@ -1,10 +1,18 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<!-- 33HP panel: 167.64mm x 128.5mm. Labels, knobs, switches, jacks and the screen are added in code. -->
+<!-- 33HP panel: 167.64mm x 128.5mm. Labels, controls and drawings are added in code (Rack's SVG renderer
+     ignores <text>). The colours are explained in src/house_style.hpp. -->
 <svg xmlns="http://www.w3.org/2000/svg" width="167.64mm" height="128.5mm" viewBox="0 0 167.64 128.5">
-  <rect x="0" y="0" width="167.64" height="128.5" fill="#000000"/>
-  <!-- rule under the title -->
-  <rect x="4" y="9.6" width="159.64" height="0.35" fill="#ffffff"/>
-  <!-- behind OUT and CLICK -->
-  <rect x="151.56" y="91.40" width="11.2" height="10.8" rx="1.6" fill="#2b2b2b" stroke="#ffffff" stroke-width="0.35"/>
-  <rect x="151.56" y="108.60" width="11.2" height="10.8" rx="1.6" fill="#2b2b2b" stroke="#ffffff" stroke-width="0.35"/>
+  <rect x="0" y="0" width="167.64" height="128.5" fill="#203a3e"/>
+  <!-- title strip -->
+  <rect x="12" y="1.8" width="143.64" height="7.6" rx="1.2" fill="#8dbcae"/>
+  <!-- recording: RECORD, then along the bottom row -->
+  <path d="M4.2 87 H28.3 Q29.5 87 29.5 88.2 V103.9 H88.14 Q89.34 103.9 89.34 105.1 V119.4 Q89.34 120.6 88.14 120.6 H4.2 Q3 120.6 3 119.4 V88.2 Q3 87 4.2 87 Z" fill="#d98a72"/>
+  <!-- level: POLARITY and RANGE, then down to DEPTH -->
+  <path d="M91.54 87 H118.06 Q119.26 87 119.26 88.2 V119.4 Q119.26 120.6 118.06 120.6 H106.5 Q105.3 120.6 105.3 119.4 V102.9 H91.54 Q90.34 102.9 90.34 101.7 V88.2 Q90.34 87 91.54 87 Z" fill="#dcc684"/>
+  <!-- timing. After the two above, since labels take their colour from the last shape around them -->
+  <rect x="30.4" y="87" width="58.94" height="15.9" rx="1.2" fill="#8dbcae"/>
+  <rect x="90.34" y="103.9" width="13.96" height="16.7" rx="1.2" fill="#8dbcae"/>
+  <!-- OUT and CLICK -->
+  <rect x="150.18" y="87" width="14.46" height="15.9" rx="1.2" fill="#ece3cc"/>
+  <rect x="150.18" y="103.9" width="14.46" height="16.7" rx="1.2" fill="#ece3cc"/>
 </svg>

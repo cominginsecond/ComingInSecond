@@ -652,11 +652,11 @@ struct WaveDisplay : TransparentWidget {
 			float x = mm2px(xMm[channel] - xMm[0]);
 			nvgBeginPath(args.vg);
 			nvgRoundedRect(args.vg, x, 0, cell.x, cell.y, 2.f);
-			nvgFillColor(args.vg, highlight ? COLOR_BLUE_DARK : nvgRGB(0x26, 0x26, 0x26));
+			nvgFillColor(args.vg, highlight ? COLOR_LIT_DARK : nvgRGB(0x26, 0x26, 0x26));
 			nvgFill(args.vg);
 			nvgFontFaceId(args.vg, font->handle);
 			nvgFontSize(args.vg, 9.f);
-			nvgFillColor(args.vg, COLOR_TEXT);
+			nvgFillColor(args.vg, COLOR_CREAM);
 			nvgTextAlign(args.vg, NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE);
 			nvgText(args.vg, x + cell.x / 2, cell.y / 2, text.c_str(), NULL);
 		}
@@ -674,7 +674,7 @@ struct EvansHowlWidget : ModuleWidget {
 		setPanel(createPanel(asset::plugin(pluginInstance, "res/EvansHowl.svg")));
 		addScrews(this);
 
-		label(50.8f, 6.5f, "EVAN'S HOWL", TITLE_SIZE);
+		label(50.8f, 6.f, "EVAN'S HOWL", TITLE_SIZE);
 
 		// Laid out like the Edges panel: one row per channel, with the XMOD toggles between FREQ and
 		// OUT, LEVEL right of OUT, and the four WAVEFORM SELECT buttons in a row along the bottom.
@@ -719,7 +719,7 @@ struct EvansHowlWidget : ModuleWidget {
 		label(34.5f, 95.f, "WAVEFORM SELECT");
 		static const float xButton[NUM_CHANNELS] = {12.f, 27.f, 42.f, 57.f};
 		for (int c = 0; c < NUM_CHANNELS; c++) {
-			addChild(createLightCentered<SmallLight<BrightBlueLight>>(mm2px(Vec(xButton[c], 100.f)), module, EvansHowl::CHANNEL_LIGHT + c));
+			addChild(createLightCentered<SmallLight<SeafoamLight>>(mm2px(Vec(xButton[c], 100.f)), module, EvansHowl::CHANNEL_LIGHT + c));
 			Vec pos = mm2px(Vec(xButton[c], 106.5f));
 			if (waveKnobs)
 				addParam(createParamCentered<SmallKnob>(pos, module, EvansHowl::WAVE_PARAM + c));

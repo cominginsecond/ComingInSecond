@@ -118,7 +118,7 @@ struct SlashedZero : PanelArt {
 		// Cap height of the label font at LABEL_SIZE, and a digit's width.
 		const float h = 0.72f * LABEL_SIZE, w = 0.5f * LABEL_SIZE;
 		float cx = box.size.x / 2, cy = box.size.y / 2;
-		nvgStrokeColor(args.vg, COLOR_TEXT);
+		nvgStrokeColor(args.vg, COLOR_INK);
 		nvgStrokeWidth(args.vg, 1.1f);
 		nvgLineCap(args.vg, NVG_ROUND);
 		nvgBeginPath(args.vg);
@@ -145,7 +145,7 @@ struct SignMark : PanelArt {
 	void draw(const DrawArgs& args) override {
 		const float half = 3.25f;   // half the arm length, px
 		float cx = box.size.x / 2, cy = box.size.y / 2;
-		nvgStrokeColor(args.vg, COLOR_TEXT);
+		nvgStrokeColor(args.vg, COLOR_INK);
 		nvgStrokeWidth(args.vg, 1.4f);
 		nvgLineCap(args.vg, NVG_BUTT);
 		nvgBeginPath(args.vg);

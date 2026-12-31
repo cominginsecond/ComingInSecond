@@ -1,17 +1,18 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<!-- 14HP panel: 71.12mm x 128.5mm. Labels, knobs, faders, jacks and wave drawings are added in code. -->
+<!-- 14HP panel: 71.12mm x 128.5mm. Labels, controls and drawings are added in code (Rack's SVG renderer
+     ignores <text>). The colours are explained in src/house_style.hpp. -->
 <svg xmlns="http://www.w3.org/2000/svg" width="71.12mm" height="128.5mm" viewBox="0 0 71.12 128.5">
-  <rect x="0" y="0" width="71.12" height="128.5" fill="#000000"/>
-  <!-- rule under the title -->
-  <rect x="4" y="10.6" width="63.12" height="0.35" fill="#ffffff"/>
-  <!-- envelope knobs and their CV jacks: delay, rise, release -->
-  <rect x="3.5" y="12.5" width="64.12" height="24.5" rx="2" fill="none" stroke="#5a5a5a" stroke-width="0.4"/>
-  <!-- lfo knobs and their CV jacks: speed, amp, offset -->
-  <rect x="3.5" y="38" width="64.12" height="24.5" rx="2" fill="none" stroke="#5a5a5a" stroke-width="0.4"/>
-  <!-- inputs: gate, clock -->
-  <rect x="3.5" y="63.5" width="42.5" height="16.5" rx="2" fill="none" stroke="#5a5a5a" stroke-width="0.4"/>
-  <!-- output -->
-  <rect x="47" y="63.5" width="20.62" height="16.5" rx="2" fill="#262626" stroke="#ffffff" stroke-width="0.4"/>
-  <!-- mix faders and their CV jacks -->
-  <rect x="3.5" y="81" width="64.12" height="41.5" rx="2" fill="none" stroke="#5a5a5a" stroke-width="0.4"/>
+  <rect x="0" y="0" width="71.12" height="128.5" fill="#203a3e"/>
+  <!-- title strip -->
+  <rect x="12" y="1.8" width="47.12" height="7.6" rx="1.2" fill="#8dbcae"/>
+  <!-- envelope: delay, rise, release -->
+  <rect x="3.5" y="11.8" width="64.12" height="25.2" rx="1.2" fill="#d98a72"/>
+  <!-- lfo: speed | amp, offset -->
+  <rect x="3.5" y="38" width="20.9" height="24.5" rx="1.2" fill="#8dbcae"/>
+  <rect x="25.2" y="38" width="42.42" height="24.5" rx="1.2" fill="#dcc684"/>
+  <!-- inputs | output -->
+  <rect x="3.7" y="63.7" width="42.3" height="16.1" rx="1.2" fill="none" stroke="#4a6a6c" stroke-width="0.35"/>
+  <rect x="47" y="63.5" width="20.62" height="16.5" rx="1.2" fill="#ece3cc"/>
+  <!-- mix faders -->
+  <rect x="3.5" y="81" width="64.12" height="42" rx="1.2" fill="#dcc684"/>
 </svg>

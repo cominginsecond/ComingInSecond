@@ -238,7 +238,7 @@ struct ZoetropeIcon : PanelArt {
 
 		nvgSave(vg);
 		nvgScale(vg, s, s);
-		nvgStrokeColor(vg, COLOR_TEXT);
+		nvgStrokeColor(vg, COLOR_INK);
 		nvgLineJoin(vg, NVG_ROUND);
 		nvgLineCap(vg, NVG_ROUND);
 		// Stroke widths are in screen pixels, so divide by the scale.
@@ -263,7 +263,7 @@ struct ZoetropeIcon : PanelArt {
 		nvgStroke(vg);
 		nvgBeginPath(vg);
 		nvgEllipse(vg, CX, 46.5f, 13.f, 3.f);
-		nvgFillColor(vg, nvgRGB(0, 0, 0));
+		nvgFillColor(vg, COLOR_CORAL);
 		nvgFill(vg);
 		nvgStroke(vg);
 		arc(vg, 48.5f, 13.f, 3.f, -PI / 2, PI / 2);
@@ -327,7 +327,7 @@ struct ZoetropeIcon : PanelArt {
 			float sw = 1.8f * c;
 			nvgBeginPath(vg);
 			nvgRoundedRect(vg, at.x - sw / 2, at.y + 2.f, sw, 10.f, std::min(0.6f, sw / 2));
-			nvgFillColor(vg, COLOR_TEXT);
+			nvgFillColor(vg, COLOR_INK);
 			nvgFill(vg);
 		}
 
@@ -368,8 +368,8 @@ struct BloothWidget : ModuleWidget {
 
 		// Zoetrope drawing, with a light for each pulse under it.
 		addPanelArt(this, new ZoetropeIcon(Vec(25.4f, 78.f), Vec(45.6f, 24.f)));
-		addChild(createLightCentered<SmallLight<BrightBlueLight>>(mm2px(Vec(14.f, 94.5f)), module, Blooth::PULSE1_LIGHT));
-		addChild(createLightCentered<SmallLight<BrightBlueLight>>(mm2px(Vec(34.f, 94.5f)), module, Blooth::PULSE2_LIGHT));
+		addChild(createLightCentered<SmallLight<SeafoamLight>>(mm2px(Vec(14.f, 94.5f)), module, Blooth::PULSE1_LIGHT));
+		addChild(createLightCentered<SmallLight<SeafoamLight>>(mm2px(Vec(34.f, 94.5f)), module, Blooth::PULSE2_LIGHT));
 		label(17.f, 94.5f, "1", 8.f);
 		label(37.f, 94.5f, "2", 8.f);
 

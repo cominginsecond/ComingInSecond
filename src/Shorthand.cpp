@@ -23,7 +23,7 @@ static const float RESET_GRACE_SECONDS = 0.001f;
 recording starts from where playing did. */
 static const float START_GRACE_SECONDS = 1.f;
 
-static const NVGcolor COLOR_WAVE = nvgRGB(0x1e, 0x90, 0xff);
+static const NVGcolor COLOR_WAVE = nvgRGB(0x8f, 0xd6, 0xc2);
 static const NVGcolor COLOR_PLAY = nvgRGB(0x3d, 0xdc, 0x84);
 static const NVGcolor COLOR_REC = nvgRGB(0xff, 0x40, 0x40);
 
@@ -1439,7 +1439,7 @@ struct Screen : TransparentWidget {
 };
 
 
-/** Two-position switch with a light handle, since the stock one is hard to see on a black panel. */
+/** Two-position switch with a light handle that stands out. */
 struct TwoWaySwitch : app::SvgSwitch {
 	TwoWaySwitch() {
 		shadow->opacity = 0.f;
@@ -1512,7 +1512,8 @@ struct ShorthandWidget : ModuleWidget {
 	}
 
 	void toggle(float x, float y, float labelY, int param, std::string name, bool onOff = true) {
-		label(x, labelY, name);
+		// The longer names are smaller, to fit inside their blocks.
+		label(x, labelY, name, name.size() > 6 ? 8.4f : 9.5f);
 		float left = x - 2.6f;
 		addParam(createParamCentered<TwoWaySwitch>(mm2px(Vec(left, y)), module, param));
 		label(left + (onOff ? 5.6f : 4.9f), y - 2.f, onOff ? "ON" : "BI", 8.9f);

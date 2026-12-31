@@ -347,7 +347,7 @@ struct WaveIcon : PanelArt {
 			else
 				nvgLineTo(args.vg, x, y);
 		}
-		nvgStrokeColor(args.vg, COLOR_TEXT);
+		nvgStrokeColor(args.vg, COLOR_INK);
 		nvgStrokeWidth(args.vg, 1.2f);
 		nvgStroke(args.vg);
 	}
@@ -517,14 +517,14 @@ struct VibraLFOWidget : ModuleWidget {
 		addInput(createInputCentered<PJ301MPort>(mm2px(Vec(colX[0], ioY)), module, VibraLFO::GATE_INPUT));
 		addInput(createInputCentered<PJ301MPort>(mm2px(Vec(colX[1], ioY)), module, VibraLFO::CLOCK_INPUT));
 		addOutput(createOutputCentered<PJ301MPort>(mm2px(Vec(colX[2], ioY)), module, VibraLFO::LFO_OUTPUT));
-		addChild(createLightCentered<SmallLight<BrightBlueLight>>(mm2px(Vec(colX[2] + 7.f, ioY - 7.5f)), module, VibraLFO::OUT_LIGHT));
+		addChild(createLightCentered<SmallLight<SeafoamLight>>(mm2px(Vec(colX[2] + 7.f, ioY - 7.5f)), module, VibraLFO::OUT_LIGHT));
 
 		// Mix faders along the bottom, one per waveform: a drawing of the wave above each fader,
 		// and its CV jack below.
 		for (int i = 0; i < NUM_WAVES; i++) {
 			float x = 9.56f + i * 13.f;
 			addPanelArt(this, new WaveIcon(Vec(x, 84.f), i));
-			addParam(createLightParamCentered<BlueFader>(mm2px(Vec(x, 100.f)), module, VibraLFO::MIX_PARAM + i, VibraLFO::MIX_LIGHT + i));
+			addParam(createLightParamCentered<LitFader>(mm2px(Vec(x, 100.f)), module, VibraLFO::MIX_PARAM + i, VibraLFO::MIX_LIGHT + i));
 			cvJack(Vec(x, 117.5f), module, VibraLFO::MIX_CV_INPUT + i);
 		}
 

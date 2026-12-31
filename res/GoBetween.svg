@@ -1,11 +1,14 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<!-- 4HP panel: 20.32mm x 128.5mm. The title, labels, knob and jacks are added in code. -->
+<!-- 4HP panel: 20.32mm x 128.5mm. Labels, controls and drawings are added in code (Rack's SVG renderer
+     ignores <text>). The colours are explained in src/house_style.hpp. -->
 <svg xmlns="http://www.w3.org/2000/svg" width="20.32mm" height="128.5mm" viewBox="0 0 20.32 128.5">
-  <rect x="0" y="0" width="20.32" height="128.5" fill="#000000"/>
+  <rect x="0" y="0" width="20.32" height="128.5" fill="#203a3e"/>
+  <!-- title strip -->
+  <rect x="5.2" y="8.5" width="9.9" height="41.5" rx="1.2" fill="#8dbcae"/>
   <!-- gain knob -->
-  <rect x="2" y="52" width="16.32" height="23" rx="2" fill="none" stroke="#5a5a5a" stroke-width="0.4"/>
+  <rect x="2" y="52" width="16.32" height="23.5" rx="1.2" fill="#dcc684"/>
   <!-- input -->
-  <rect x="2" y="78" width="16.32" height="19.5" rx="2" fill="none" stroke="#5a5a5a" stroke-width="0.4"/>
+  <rect x="2" y="77" width="16.32" height="21" rx="1.2" fill="none" stroke="#4a6a6c" stroke-width="0.35"/>
   <!-- output -->
-  <rect x="2" y="100" width="16.32" height="19.5" rx="2" fill="#262626" stroke="#ffffff" stroke-width="0.4"/>
+  <rect x="2" y="99.5" width="16.32" height="20.5" rx="1.2" fill="#ece3cc"/>
 </svg>

@@ -294,20 +294,19 @@ struct PianoKey : app::Switch {
 		NVGcolor fill;
 		NVGcolor stroke;
 		if (black) {
-			fill = on ? COLOR_BLUE_DARK : nvgRGB(0x2a, 0x2a, 0x2a);
+			fill = on ? COLOR_LIT_DARK : nvgRGB(0x2a, 0x2a, 0x2a);
 			stroke = nvgRGB(0x80, 0x80, 0x80);
 		}
 		else {
-			fill = on ? COLOR_BLUE : nvgRGB(0xea, 0xea, 0xea);
+			fill = on ? COLOR_LIT : COLOR_CREAM;
 			stroke = nvgRGB(0x00, 0x00, 0x00);
 		}
 
-		// Columns beyond the sequence length are faded out by darkening toward the black panel.
+		// Columns beyond the sequence length are faded out by fading toward the panel.
 		// The colours stay opaque so the white keys' edges don't show through the black keys.
 		if (module && step >= module->displayLength) {
-			const NVGcolor panel = nvgRGB(0x00, 0x00, 0x00);
-			fill = nvgLerpRGBA(panel, fill, 0.3f);
-			stroke = nvgLerpRGBA(panel, stroke, 0.3f);
+			fill = nvgLerpRGBA(COLOR_PANEL, fill, 0.3f);
+			stroke = nvgLerpRGBA(COLOR_PANEL, stroke, 0.3f);
 		}
 
 		Vec size = this->box.size;
@@ -344,13 +343,21 @@ static constexpr float LENGTH_STACK_DY = 4.5f;
 // Each label sits this far above its jack row.
 static constexpr float JACK_LABEL_DY = 11.5f;
 
-/** QSeq 8 (20HP) and QSeq 16 (38HP): one row of jacks along the bottom, centred on the panel. */
-static JackLayout singleRowLayout(float panelWidth) {
-	const float dx = (panelWidth - 101.6f) / 2;
+/** QSeq 8 (20HP): one row of jacks along the bottom. */
+static JackLayout singleRowLayout() {
 	const float y = 100.5f;
 	return {
-		Vec(10.f + dx, y), Vec(22.f + dx, y), Vec(34.f + dx, y), Vec(46.f + dx, y),
-		Vec(60.f + dx, y), Vec(72.f + dx, y), Vec(89.f + dx, y),
+		Vec(10.f, y), Vec(22.f, y), Vec(34.f, y), Vec(46.f, y),
+		Vec(60.f, y), Vec(72.f, y), Vec(89.f, y),
+	};
+}
+
+/** QSeq 16 (38HP): the same row, spread out to the width of the keyboard. */
+static JackLayout wideRowLayout() {
+	const float y = 100.5f;
+	return {
+		Vec(17.f, y), Vec(40.2f, y), Vec(63.4f, y), Vec(86.6f, y),
+		Vec(110.f, y), Vec(132.f, y), Vec(165.76f, y),
 	};
 }
 
@@ -429,7 +436,7 @@ struct QuantizerSequencerWidget : ModuleWidget {
 			float x = COL_X0 + s * COL_PITCH;
 			float cx = x + KEY_W / 2;
 			label(cx, 14.5f, std::to_string(s + 1));
-			addChild(createLightCentered<MediumLight<BrightBlueLight>>(mm2px(Vec(cx, 19.f)), module, QSeq::STEP_LIGHT + s));
+			addChild(createLightCentered<MediumLight<SeafoamLight>>(mm2px(Vec(cx, 19.f)), module, QSeq::STEP_LIGHT + s));
 
 			// White keys first, then black keys on top, so the black keys get clicks where they overlap.
 			int whiteIndex = 0;
@@ -457,7 +464,7 @@ struct QuantizerSequencerWidget : ModuleWidget {
 		label(COL_X0 / 2, kbBottom - KEY_H / 2, "C", 8.f);
 
 		// Jacks: step controls | quantizer inputs | output.
-		JackLayout j = NUM_STEPS <= 4 ? twoRowLayout() : singleRowLayout(PANEL_W);
+		JackLayout j = NUM_STEPS <= 4 ? twoRowLayout() : NUM_STEPS <= 8 ? singleRowLayout() : wideRowLayout();
 		auto jackLabel = [&](Vec pos, const char* text) {
 			label(pos.x, pos.y - JACK_LABEL_DY, text);
 		};

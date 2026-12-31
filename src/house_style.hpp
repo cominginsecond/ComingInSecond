@@ -7,23 +7,35 @@
 
 
 // Colours.
-static const NVGcolor COLOR_TEXT = nvgRGB(0xff, 0xff, 0xff);       // panel labels (on black)
-static const NVGcolor COLOR_BLUE = nvgRGB(0x1e, 0x90, 0xff);       // LEDs and lit controls
-static const NVGcolor COLOR_BLUE_DARK = nvgRGB(0x10, 0x60, 0xd8);  // lit controls on dark parts
+//
+// "Seafoam": a dark teal panel with a coloured block behind each group of controls. The blocks are in
+// the panel SVGs. Roughly:
+//   seafoam #8dbcae  timing and pitch, and the title strip
+//   butter  #dcc684  level and range
+//   coral   #d98a72  recording, or what the module is about
+//   cream   #ece3cc  outputs
+//   bare panel       inputs
+static const NVGcolor COLOR_PANEL = nvgRGB(0x20, 0x3a, 0x3e);     // the panel itself, dark teal
+static const NVGcolor COLOR_CORAL = nvgRGB(0xd9, 0x8a, 0x72);     // the coral blocks
+static const NVGcolor COLOR_INK = nvgRGB(0x14, 0x20, 0x1f);       // labels and drawings on the blocks
+static const NVGcolor COLOR_CREAM = nvgRGB(0xec, 0xe3, 0xcc);     // labels on the bare panel, lit buttons
+static const NVGcolor COLOR_LED = nvgRGB(0x8f, 0xf0, 0xd8);       // LEDs
+static const NVGcolor COLOR_LIT = nvgRGB(0x74, 0xc9, 0xb3);       // lit keys
+static const NVGcolor COLOR_LIT_DARK = nvgRGB(0x2f, 0x9c, 0x86);  // lit controls on dark parts
 
 // Text sizes (px).
 static constexpr float TITLE_SIZE = 15.f;
 static constexpr float LABEL_SIZE = 10.f;
 
 
-/** Bright blue LED. */
+/** Pale seafoam LED. */
 template <typename TBase = GrayModuleLightWidget>
-struct TBrightBlueLight : TBase {
-	TBrightBlueLight() {
-		this->addBaseColor(COLOR_BLUE);
+struct TSeafoamLight : TBase {
+	TSeafoamLight() {
+		this->addBaseColor(COLOR_LED);
 	}
 };
-using BrightBlueLight = TBrightBlueLight<>;
+using SeafoamLight = TSeafoamLight<>;
 
 
 /** Franklin Gothic Medium ships with Windows. Fall back to Rack's own font if it can't be loaded
@@ -59,9 +71,29 @@ static inline void addPanelArt(ModuleWidget* w, PanelArt* art) {
 }
 
 
+#ifndef METAMODULE
+/** Whether the panel art behind a point (in px) is light: the topmost filled shape there, going by the
+shapes' bounding boxes. The panel SVGs hold only a few rectangles, so that is close enough. */
+static inline bool isPanelLightAt(ModuleWidget* w, Vec pos) {
+	app::SvgPanel* panel = w ? dynamic_cast<app::SvgPanel*>(w->getPanel()) : NULL;
+	if (!panel || !panel->svg || !panel->svg->handle)
+		return false;
+	bool light = false;
+	for (NSVGshape* s = panel->svg->handle->shapes; s; s = s->next) {
+		if (s->fill.type != NSVG_PAINT_COLOR || pos.x < s->bounds[0] || pos.y < s->bounds[1]
+			|| pos.x > s->bounds[2] || pos.y > s->bounds[3])
+			continue;
+		unsigned int c = s->fill.color;
+		light = (c & 0xff) + (c >> 8 & 0xff) + (c >> 16 & 0xff) > 3 * 0x80;
+	}
+	return light;
+}
+#endif
+
+
 /** A text label drawn in code, since panel SVG <text> is not rendered by Rack. Positioned by
 its centre, in mm. degrees turns it clockwise about its centre: -90 runs it up the panel, reading
-from bottom to top. */
+from bottom to top. It is dark on the coloured blocks and cream on the bare panel. */
 struct PanelLabel : PanelArt {
 	std::string text;
 	float fontSize;
@@ -81,7 +113,12 @@ struct PanelLabel : PanelArt {
 			return;
 		nvgFontFaceId(args.vg, font->handle);
 		nvgFontSize(args.vg, fontSize);
-		nvgFillColor(args.vg, COLOR_TEXT);
+#ifndef METAMODULE
+		bool onBlock = isPanelLightAt(getAncestorOfType<ModuleWidget>(), box.getCenter());
+#else
+		bool onBlock = false;
+#endif
+		nvgFillColor(args.vg, onBlock ? COLOR_INK : COLOR_CREAM);
 		nvgTextAlign(args.vg, NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE);
 		nvgSave(args.vg);
 		nvgTranslate(args.vg, box.size.x / 2, box.size.y / 2);
@@ -172,12 +209,12 @@ struct DetentKnob : SmallKnob {
 #endif
 
 
-/** Vertical fader with a blue-lit handle. Rack's stock track is a black slot that disappears on our
-black panels, so this uses res/sliders/fader-track.svg (gray slot, light outline, tick marks).
+/** Vertical fader with a lit handle. Rack's stock track is a black slot that is hard to see on the
+MetaModule, so this uses res/sliders/fader-track.svg (gray slot, light outline, tick marks).
 Create it with createLightParamCentered, passing a light for the handle's brightness. On
 MetaModule the track maps to metamodule/assets/sliders/fader-track.png. */
-struct BlueFader : VCVLightSlider<BrightBlueLight> {
-	BlueFader() {
+struct LitFader : VCVLightSlider<SeafoamLight> {
+	LitFader() {
 		setBackgroundSvg(Svg::load(asset::plugin(pluginInstance, "res/sliders/fader-track.svg")));
 	}
 };

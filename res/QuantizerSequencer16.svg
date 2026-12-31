@@ -1,13 +1,12 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<!-- 38HP panel: 193.04mm x 128.5mm. Labels and keys are drawn in code (Rack's SVG renderer ignores <text>). -->
+<!-- 38HP panel: 193.04mm x 128.5mm. Labels, controls and drawings are added in code (Rack's SVG renderer
+     ignores <text>). The colours are explained in src/house_style.hpp. -->
 <svg xmlns="http://www.w3.org/2000/svg" width="193.04mm" height="128.5mm" viewBox="0 0 193.04 128.5">
-  <rect x="0" y="0" width="193.04" height="128.5" fill="#000000"/>
-  <!-- rule under the title -->
-  <rect x="4" y="10.6" width="185.04" height="0.35" fill="#ffffff"/>
-  <!-- step controls: clock, reset, length, scale select -->
-  <rect x="49.22" y="84" width="49" height="26.5" rx="2" fill="none" stroke="#5a5a5a" stroke-width="0.4"/>
-  <!-- quantizer inputs: cv, s&h -->
-  <rect x="99.72" y="84" width="24" height="26.5" rx="2" fill="none" stroke="#5a5a5a" stroke-width="0.4"/>
-  <!-- output -->
-  <rect x="125.22" y="84" width="19" height="26.5" rx="2" fill="#262626" stroke="#ffffff" stroke-width="0.4"/>
+  <rect x="0" y="0" width="193.04" height="128.5" fill="#203a3e"/>
+  <!-- title strip -->
+  <rect x="12" y="1.8" width="169.04" height="7.6" rx="1.2" fill="#8dbcae"/>
+  <!-- step controls | quantizer inputs | output, together as wide as the keyboard -->
+  <rect x="5.52" y="85" width="92.48" height="26.5" rx="1.2" fill="#8dbcae"/>
+  <rect x="99" y="85" width="44" height="26.5" rx="1.2" fill="#dcc684"/>
+  <rect x="144" y="85" width="43.52" height="26.5" rx="1.2" fill="#ece3cc"/>
 </svg>

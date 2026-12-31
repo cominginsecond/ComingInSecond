@@ -109,7 +109,7 @@ struct Longhand : Module {
 	enum RecordState { REC_OFF, REC_COUNT_IN, REC_ON };
 
 	struct Lane {
-		/** Height on the screen at each point, 0 (bottom) to 1 (top). */
+		/** Volts at each point, as drawn. MIN and MAX cut off what is outside them, but only on the way out. */
 		std::vector<float> points;
 		bool sync = true;
 		bool bipolar = true;
@@ -119,6 +119,10 @@ struct Longhand : Module {
 		double exactBeats = 0.0;
 		float exactKnob = 0.f;
 
+		/** The speed it is playing at. A synced lane takes up a new one on the next beat. */
+		float octaves = 0.f;
+		/** The length it is playing at, in beats. */
+		double length = 0.0;
 		/** Unsynced: beats travelled since the last reset. */
 		double travelled = 0.0;
 		/** Synced: the master beat at which this lane was at its start. */
@@ -132,22 +136,16 @@ struct Longhand : Module {
 		int scanIndex = 0;
 		bool scanning = true;
 		double scannedBeats = 0.0;
+		float scannedMin = 0.f, scannedMax = 0.f;
 
-		float zero() const {
-			return bipolar ? 0.5f : 0.f;
-		}
 		void remeasure() {
 			scanning = true;
 			scanIndex = 0;
 			scanPeak = 0.f;
 		}
 		void clear() {
-			std::fill(points.begin(), points.end(), zero());
+			std::fill(points.begin(), points.end(), 0.f);
 			remeasure();
-		}
-		/** Distance from zero: -1..1 when bipolar, 0..1 when unipolar. */
-		float excursion(float height) const {
-			return bipolar ? 2.f * height - 1.f : height;
 		}
 	};
 	Lane lanes[NUM_LANES];
@@ -195,7 +193,6 @@ struct Longhand : Module {
 	struct Take {
 		int lane = 0;
 		std::vector<float> points = std::vector<float>(MAX_POINTS);
-		float zero = 0.f;
 		float lengthKnob = 0.f;
 		double exactBeats = 0.0;
 		float exactKnob = 0.f;
@@ -301,7 +298,7 @@ struct Longhand : Module {
 		config(PARAMS_LEN, INPUTS_LEN, OUTPUTS_LEN, LIGHTS_LEN);
 		for (int i = 0; i < NUM_LANES; i++) {
 			std::string lane = string::f("Lane %d ", i + 1);
-			lanes[i].points.assign(MAX_POINTS, 0.5f);
+			lanes[i].points.assign(MAX_POINTS, 0.f);
 			configButton(SELECT_PARAM + i, string::f("Select lane %d", i + 1));
 			configParam<SpeedQuantity>(SPEED_PARAM + i, -MAX_SPEED_OCTAVES, MAX_SPEED_OCTAVES, 0.f, lane + "speed");
 			configButton(SYNC_PARAM + i, lane + "sync to the clock");
@@ -362,13 +359,35 @@ struct Longhand : Module {
 	// ---- Settings as text and numbers -----------------------------------------------------------
 
 	/** Speed as a power of 2. Synced lanes move in whole steps: /16, /8 ... x8, x16. */
-	float speedOctaves(int i) {
+	/** The speed set by the knob. */
+	float knobOctaves(int i) {
 		float x = params[SPEED_PARAM + i].getValue();
 		return lanes[i].sync ? std::round(x) : x;
 	}
 
+	/** The speed the lane is playing at. */
+	float speedOctaves(int i) {
+		return lanes[i].octaves;
+	}
+
+	/** Takes up a new speed without moving the cursor. A synced lane waits for the next beat, so that it
+	stays in time with the clock. before is the master beat one sample ago. */
+	void followSpeedKnob(int i, double before) {
+		Lane& lane = lanes[i];
+		float octaves = knobOctaves(i);
+		if (octaves == lane.octaves)
+			return;
+		if (lane.sync) {
+			double beat = std::ceil(before - 1e-9);
+			if (beat > master + 1e-9)
+				return;
+			lane.origin = beat - (beat - lane.origin) * std::exp2((double) lane.octaves - octaves);
+		}
+		lane.octaves = octaves;
+	}
+
 	std::string speedText(int i) {
-		float octaves = speedOctaves(i);
+		float octaves = knobOctaves(i);
 		if (lanes[i].sync)
 			return octaves < 0.f ? string::f("/%d", 1 << (int) -octaves) : string::f("x%d", 1 << (int) octaves);
 		return string::f("x%.2f", std::pow(2.f, octaves));
@@ -418,20 +437,34 @@ struct Longhand : Module {
 		return minVolts(i) + x * (maxVolts(i) - minVolts(i));
 	}
 
-	float heightToVolts(int i, float height) {
-		return excursionToVolts(i, lanes[i].excursion(height));
+	/** How far volts are from zero, as a fraction of the lane's range: -1..1 when bipolar, 0..1 when
+	unipolar. Anything outside MIN and MAX is cut off. */
+	float voltsToExcursion(int i, float volts) {
+		float lo = minVolts(i), hi = maxVolts(i);
+		if (!lanes[i].bipolar)
+			return hi == lo ? 0.f : clamp((volts - lo) / (hi - lo), 0.f, 1.f);
+		if (volts >= 0.f)
+			return hi > 0.f ? std::min(volts / hi, 1.f) : 0.f;
+		return lo < 0.f ? -std::min(volts / lo, 1.f) : 0.f;
 	}
 
-	/** Switches between bipolar and unipolar. The picture stays the same, but anything still at zero
-	moves to the new zero: a blank lane, or the part past the end of the drawing. */
+	/** Heights are places on the screen, 0 (bottom) to 1 (top). */
+	float heightToVolts(int i, float height) {
+		return excursionToVolts(i, lanes[i].bipolar ? 2.f * height - 1.f : height);
+	}
+
+	float voltsToHeight(int i, float volts) {
+		float x = voltsToExcursion(i, volts);
+		return lanes[i].bipolar ? 0.5f + 0.5f * x : x;
+	}
+
+	/** Switches between bipolar and unipolar. The drawn voltages stay the same, but a unipolar lane
+	cuts off the ones below 0 V. */
 	void setBipolar(int i, bool bipolar) {
 		Lane& lane = lanes[i];
 		if (lane.bipolar == bipolar)
 			return;
-		float oldZero = lane.zero();
 		lane.bipolar = bipolar;
-		for (int k = MAX_POINTS - 1; k >= 0 && lane.points[k] == oldZero; k--)
-			lane.points[k] = lane.zero();
 		if (!bipolar)
 			params[MIN_PARAM + i].setValue(0.f);
 		else
@@ -458,7 +491,31 @@ struct Longhand : Module {
 		return p;
 	}
 
-	float heightAt(int i, double beats, double length) {
+	/** Takes up a new length without moving the cursor, if the cursor still fits in it. Otherwise it wraps
+	round. Lengths are whole beats when synced, so the lane stays on the beat. */
+	void followLength(int i, double length) {
+		Lane& lane = lanes[i];
+		double old = lane.length;
+		if (length == old)
+			return;
+		lane.length = length;
+		double travelled = travelledBeats(i);
+		// A lane waiting at its start stays there, which is the end of the drawing when backward.
+		if (old <= 0.0 || travelled == 0.0)
+			return;
+		double p = foldPosition(travelled, old, lane.direction);
+		if (p > length)
+			p = std::fmod(p, length);
+		double distance = p;
+		if (lane.direction == BACKWARD)
+			distance = length - p;
+		else if (lane.direction == BACK_AND_FORTH && foldPosition(travelled, 2.0 * old, FORWARD) > old)
+			distance = 2.0 * length - p;
+		lane.travelled = distance;
+		lane.origin = master - distance / std::exp2((double) speedOctaves(i));
+	}
+
+	float voltsAt(int i, double beats, double length) {
 		const Lane& lane = lanes[i];
 		double x = beats * POINTS_PER_BEAT;
 		int count = clamp((int) std::ceil(length * POINTS_PER_BEAT - 1e-6), 1, MAX_POINTS);
@@ -475,6 +532,8 @@ struct Longhand : Module {
 				nextMarker[n] = 0;
 		lanes[i].origin = master;
 		lanes[i].travelled = 0.0;
+		lanes[i].octaves = knobOctaves(i);
+		lanes[i].length = lengthOf(i);
 	}
 
 	/** Plays a lane from a place in its drawing, in its current direction. A synced lane keeps the clock's tempo but is no longer
@@ -486,6 +545,9 @@ struct Longhand : Module {
 		// the lane still starts where it was clicked.
 		if (wasClocked && (!running || awaitPulse))
 			master = std::ceil(master * pulsesPerBeat - 1e-9) / pulsesPerBeat;
+		// A speed waiting for the next beat starts here instead.
+		lanes[i].octaves = knobOctaves(i);
+		lanes[i].length = lengthOf(i);
 		double distance = lanes[i].direction == BACKWARD ? lengthOf(i) - beats : beats;
 		lanes[i].travelled = distance;
 		lanes[i].origin = master - distance / std::exp2((double) speedOctaves(i));
@@ -695,7 +757,6 @@ struct Longhand : Module {
 		const Lane& lane = lanes[i];
 		take.lane = i;
 		std::copy(lane.points.begin(), lane.points.end(), take.points.begin());
-		take.zero = lane.zero();
 		take.lengthKnob = params[LENGTH_PARAM + i].getValue();
 		take.exactBeats = lane.exactBeats;
 		take.exactKnob = lane.exactKnob;
@@ -707,9 +768,6 @@ struct Longhand : Module {
 			recState = REC_OFF;
 		Lane& lane = lanes[take.lane];
 		std::copy(take.points.begin(), take.points.end(), lane.points.begin());
-		// BI/UNI may have been switched since, which moves the blank end of the lane.
-		for (int k = MAX_POINTS - 1; k >= 0 && lane.points[k] == take.zero; k--)
-			lane.points[k] = lane.zero();
 		params[LENGTH_PARAM + take.lane].setValue(take.lengthKnob);
 		lane.exactBeats = take.exactBeats;
 		lane.exactKnob = take.exactKnob;
@@ -728,7 +786,7 @@ struct Longhand : Module {
 		recPos = 0.0;
 		recIndex = 0;
 		recValue = recLast = params[RECORD_KNOB_PARAM].getValue();
-		lanes[recLane].points[0] = recValue;
+		lanes[recLane].points[0] = heightToVolts(recLane, recValue);
 		recState = REC_ON;
 	}
 
@@ -739,7 +797,7 @@ struct Longhand : Module {
 		if (end <= recIndex)
 			return;
 		for (int k = recIndex + 1; k <= end; k++)
-			points[k] = crossfade(recLast, recValue, float(k - recIndex) / (end - recIndex));
+			points[k] = heightToVolts(recLane, crossfade(recLast, recValue, float(k - recIndex) / (end - recIndex)));
 		recIndex = end;
 		recLast = recValue;
 	}
@@ -752,11 +810,12 @@ struct Longhand : Module {
 			// Rounding up to the beat leaves a gap: hold the last value.
 			int end = std::min((int) std::ceil(beats * POINTS_PER_BEAT), MAX_POINTS);
 			for (int k = recIndex + 1; k < end; k++)
-				lane.points[k] = recValue;
+				lane.points[k] = heightToVolts(recLane, recValue);
 			setLength(recLane, beats);
 		}
 		// Carry on playing from where the recording stopped, in the lane's own direction.
 		double length = lengthOf(recLane);
+		lane.length = length;
 		lane.travelled = recPos;
 		if (lane.direction == BACKWARD)
 			lane.travelled = recPos < length ? length - recPos : recPos - length;
@@ -787,7 +846,8 @@ struct Longhand : Module {
 		writeUpTo((last + 0.5) / POINTS_PER_BEAT);
 		if (recBeats > 0.0 && loopRec) {
 			recPos = std::fmod(recPos, length);
-			lanes[recLane].points[0] = recLast = recValue;
+			recLast = recValue;
+			lanes[recLane].points[0] = heightToVolts(recLane, recValue);
 			recIndex = 0;
 			writeUpTo(recPos);
 		}
@@ -843,10 +903,12 @@ struct Longhand : Module {
 				lane.travelled = travelledBeats(i);
 				lane.origin = 0.0;
 				lane.sync = !lane.sync;
+				lane.octaves = knobOctaves(i);
 			}
 			if (pressed(DIR_PARAM + i)) {
 				// Turn round on the spot, from wherever the cursor is.
-				double p = foldPosition(travelledBeats(i), lengthOf(i), lane.direction);
+				followLength(i, lengthOf(i));
+				double p = foldPosition(travelledBeats(i), lane.length, lane.direction);
 				lane.direction = (lane.direction + 1) % NUM_DIRECTIONS;
 				seek(i, p);
 			}
@@ -884,8 +946,11 @@ struct Longhand : Module {
 
 	void measurePeak(int i, double length) {
 		Lane& lane = lanes[i];
-		if (length != lane.scannedBeats) {
+		float lo = minVolts(i), hi = maxVolts(i);
+		if (length != lane.scannedBeats || lo != lane.scannedMin || hi != lane.scannedMax) {
 			lane.scannedBeats = length;
+			lane.scannedMin = lo;
+			lane.scannedMax = hi;
 			lane.remeasure();
 		}
 		if (!lane.scanning)
@@ -893,7 +958,7 @@ struct Longhand : Module {
 		int count = clamp((int) std::ceil(length * POINTS_PER_BEAT - 1e-6), 1, MAX_POINTS);
 		int end = std::min(lane.scanIndex + 16, count);
 		for (int k = lane.scanIndex; k < end; k++)
-			lane.scanPeak = std::max(lane.scanPeak, std::fabs(lane.excursion(lane.points[k])));
+			lane.scanPeak = std::max(lane.scanPeak, std::fabs(voltsToExcursion(i, lane.points[k])));
 		lane.scanIndex = end;
 		if (end >= count) {
 			lane.peak = lane.scanPeak;
@@ -937,37 +1002,40 @@ struct Longhand : Module {
 			bool recordingThis = recState == REC_ON && recLane == i;
 			if (laneResetTrigger[i].process(inputs[LANE_RESET_INPUT + i].getVoltage(), 0.1f, 1.f) && !recordingThis)
 				restartLane(i);
+			followSpeedKnob(i, before);
 			if (running && !lane.sync)
 				lane.travelled += dt * params[BPM_PARAM].getValue() / 60.0 * std::exp2((double) speedOctaves(i));
 
 			double length = lengthOf(i);
-			float height;
+			float volts;
 			if (recordingThis) {
 				lane.position = recPos;
-				height = recValue;
+				volts = heightToVolts(i, recValue);
 			}
 			else {
+				followLength(i, length);
 				lane.position = foldPosition(travelledBeats(i), length, lane.direction);
-				height = heightAt(i, lane.position, length);
+				volts = voltsAt(i, lane.position, length);
 				measurePeak(i, length);
 			}
-			float x = applyAmplitude(i, lane.excursion(height));
+			float x = applyAmplitude(i, voltsToExcursion(i, volts));
 			outputs[LANE_OUTPUT + i].setVoltage(clamp(excursionToVolts(i, x), -MAX_VOLTS, MAX_VOLTS));
 		}
 	}
 
 	// ---- Saving ---------------------------------------------------------------------------------
 
-	/** One lane's drawing. Points are 16-bit, base64-encoded, up to the last one that isn't zero. */
+	/** One lane's drawing. Voltages are 16-bit, -10 to 10 V, base64-encoded, up to the last one that
+	isn't 0 V. */
 	json_t* shapeToJson(int i) {
 		Lane& lane = lanes[i];
 		int count = MAX_POINTS;
-		while (count > 0 && lane.points[count - 1] == lane.zero())
+		while (count > 0 && lane.points[count - 1] == 0.f)
 			count--;
 		std::vector<uint8_t> bytes(count * 2);
 		for (int k = 0; k < count; k++) {
-			// 65534 is even, so the middle (0 V) is stored exactly.
-			int v = (int) std::round(clamp(lane.points[k], 0.f, 1.f) * 65534.f);
+			// 65534 is even, so 0 V is stored exactly.
+			int v = (int) std::round(clamp(lane.points[k] / MAX_VOLTS, -1.f, 1.f) * 32767.f) + 32767;
 			bytes[2 * k] = v & 0xff;
 			bytes[2 * k + 1] = v >> 8;
 		}
@@ -975,13 +1043,17 @@ struct Longhand : Module {
 		json_object_set_new(root, "bipolar", json_boolean(lane.bipolar));
 		json_object_set_new(root, "beats", json_real(lengthOf(i)));
 		json_object_set_new(root, "pointsPerBeat", json_integer(POINTS_PER_BEAT));
-		json_object_set_new(root, "points", json_string(string::toBase64(bytes).c_str()));
+		json_object_set_new(root, "volts", json_string(string::toBase64(bytes).c_str()));
 		return root;
 	}
 
-	/** Loads a drawing and its polarity, but not its length. Returns false if it isn't one. */
+	/** Loads a drawing, its polarity, and its range if it has one, but not its length. Returns false if
+	it isn't a drawing. Early versions saved heights between MIN and MAX as "points", not volts. */
 	bool shapeFromJson(int i, json_t* root) {
-		json_t* pointsJ = json_object_get(root, "points");
+		json_t* pointsJ = json_object_get(root, "volts");
+		bool heights = !pointsJ;
+		if (heights)
+			pointsJ = json_object_get(root, "points");
 		json_t* rateJ = json_object_get(root, "pointsPerBeat");
 		if (!json_is_string(pointsJ) || !json_is_integer(rateJ) || json_integer_value(rateJ) != POINTS_PER_BEAT)
 			return false;
@@ -995,10 +1067,17 @@ struct Longhand : Module {
 		Lane& lane = lanes[i];
 		json_t* bipolarJ = json_object_get(root, "bipolar");
 		lane.bipolar = !bipolarJ || json_boolean_value(bipolarJ);
-		std::fill(lane.points.begin(), lane.points.end(), lane.zero());
+		if (json_t* j = json_object_get(root, "min"))
+			params[MIN_PARAM + i].setValue(clamp((float) json_number_value(j), -MAX_VOLTS, MAX_VOLTS));
+		if (json_t* j = json_object_get(root, "max"))
+			params[MAX_PARAM + i].setValue(clamp((float) json_number_value(j), 0.f, MAX_VOLTS));
+		std::fill(lane.points.begin(), lane.points.end(), 0.f);
 		int count = std::min((int) bytes.size() / 2, MAX_POINTS);
-		for (int k = 0; k < count; k++)
-			lane.points[k] = std::min((bytes[2 * k] | (bytes[2 * k + 1] << 8)) / 65534.f, 1.f);
+		for (int k = 0; k < count; k++) {
+			int v = std::min(bytes[2 * k] | (bytes[2 * k + 1] << 8), 65534);
+			// In a patch, the MIN and MAX knobs have already loaded.
+			lane.points[k] = heights ? heightToVolts(i, v / 65534.f) : (v - 32767) / 32767.f * MAX_VOLTS;
+		}
 		lane.remeasure();
 		return true;
 	}
@@ -1046,6 +1125,7 @@ struct Longhand : Module {
 			shapeFromJson(i, laneJ);
 			if (json_t* j = json_object_get(laneJ, "sync"))
 				lanes[i].sync = json_boolean_value(j);
+			lanes[i].octaves = knobOctaves(i);
 			if (json_t* j = json_object_get(laneJ, "direction"))
 				lanes[i].direction = clamp((int) json_integer_value(j), 0, NUM_DIRECTIONS - 1);
 			// Params load first, so the LENGTH knob is already where it was saved.
@@ -1055,6 +1135,7 @@ struct Longhand : Module {
 				if (beats > 0.0 && std::fabs(beats - lengthOf(i)) > 1e-9)
 					setLength(i, beats);
 			}
+			lanes[i].length = lengthOf(i);
 		}
 		Triggers loaded;
 		size_t index;

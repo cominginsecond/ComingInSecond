@@ -101,25 +101,47 @@ static TriggersAction* triggersAction(Longhand* module, std::string name, const 
 	return h;
 }
 
-/** Removes a trigger input, unplugging its cables, as one undoable step. */
-static void removeTrigger(Longhand* module, int n) {
+/** Removes trigger inputs, unplugging their cables, as one undoable step. */
+static void removeTriggers(Longhand* module, const std::vector<int>& numbers, std::string name) {
+	if (numbers.empty())
+		return;
 	history::ComplexAction* all = new history::ComplexAction;
-	all->name = "remove trigger input";
-	ModuleWidget* mw = APP->scene->rack->getModule(module->id);
-	PortWidget* port = mw ? mw->getInput(Longhand::TRIGGER_INPUT + n) : NULL;
-	if (port) {
-		for (CableWidget* cable : APP->scene->rack->getCompleteCablesOnPort(port)) {
-			history::CableRemove* h = new history::CableRemove;
-			h->setCable(cable);
-			all->push(h);
-			APP->scene->rack->removeCable(cable);
-			delete cable;
-		}
-	}
+	all->name = name;
+	ModuleWidget* mw = APP->scene ? APP->scene->rack->getModule(module->id) : NULL;
 	Longhand::Triggers before = module->triggers;
-	module->triggers[n].active = false;
-	all->push(triggersAction(module, "remove trigger input", before));
+	for (int n : numbers) {
+		PortWidget* port = mw ? mw->getInput(Longhand::TRIGGER_INPUT + n) : NULL;
+		if (port) {
+			for (CableWidget* cable : APP->scene->rack->getCompleteCablesOnPort(port)) {
+				history::CableRemove* h = new history::CableRemove;
+				h->setCable(cable);
+				all->push(h);
+				APP->scene->rack->removeCable(cable);
+				delete cable;
+			}
+		}
+		module->triggers[n].active = false;
+	}
+	all->push(triggersAction(module, name, before));
 	APP->history->push(all);
+}
+
+static void removeTrigger(Longhand* module, int n) {
+	removeTriggers(module, {n}, "remove trigger input");
+}
+
+/** The trigger inputs of one lane, or of every lane if it is -1. */
+static std::vector<int> triggersOn(Longhand* module, int lane) {
+	std::vector<int> numbers;
+	for (int n = 0; n < MAX_TRIGGERS; n++)
+		if (module->triggers[n].active && (lane < 0 || module->triggers[n].lane == lane))
+			numbers.push_back(n);
+	return numbers;
+}
+
+/** Removes the trigger inputs and markers of one lane, or of every lane if it is -1. */
+static void clearTriggers(Longhand* module, int lane) {
+	removeTriggers(module, triggersOn(module, lane), lane < 0 ? "clear all triggers" : string::f("clear lane %d triggers", lane + 1));
 }
 
 
@@ -385,7 +407,7 @@ struct DrawScreen : OpaqueWidget {
 		int step = index >= lastIndex ? 1 : -1;
 		int distance = std::abs(index - lastIndex);
 		for (int k = 0; k <= distance; k++)
-			points[lastIndex + k * step] = distance ? crossfade(lastHeight, height, float(k) / distance) : height;
+			points[lastIndex + k * step] = module->heightToVolts(strokeLane, distance ? crossfade(lastHeight, height, float(k) / distance) : height);
 		firstChanged = std::min(firstChanged, index);
 		lastChanged = std::max(lastChanged, index);
 		lastIndex = index;
@@ -581,7 +603,7 @@ struct DrawScreen : OpaqueWidget {
 			const std::vector<float>& points = module->lanes[i].points;
 			int end = std::min((int) std::ceil(first + v.width * count) + 1, total - 1);
 			for (int k = std::max((int) first - 1, 0); k <= end; k++)
-				point((k - first) / perColumn, points[k]);
+				point((k - first) / perColumn, module->voltsToHeight(i, points[k]));
 		}
 		else {
 			// Several points per pixel: draw each column's lowest and highest, so no peak is lost.
@@ -596,6 +618,8 @@ struct DrawScreen : OpaqueWidget {
 					lo = std::min(lo, points[k]);
 					hi = std::max(hi, points[k]);
 				}
+				lo = module->voltsToHeight(i, lo);
+				hi = module->voltsToHeight(i, hi);
 				bool rising = points[b - 1] >= points[a];
 				point(c, rising ? lo : hi);
 				point(c + 0.5f, rising ? hi : lo);
@@ -750,18 +774,25 @@ struct DrawScreen : OpaqueWidget {
 struct TriggerPort : PJ301MPort {
 	void draw(const DrawArgs& args) override {
 		Longhand* m = static_cast<Longhand*>(module);
+		nvgSave(args.vg);
 		if (m) {
 			const Longhand::Trigger& t = m->triggers[portId - Longhand::TRIGGER_INPUT];
-			nvgBeginPath(args.vg);
-			nvgCircle(args.vg, box.size.x / 2, box.size.y / 2, box.size.x / 2 + 0.3f);
-			nvgFillColor(args.vg, t.active ? LANE_COLORS[t.lane] : nvgRGB(0x55, 0x55, 0x55));
-			nvgFill(args.vg);
+			// With one lane on the screen, the other lanes' jacks step back. They still work.
+			if (m->expanded && t.lane != m->selected)
+				nvgGlobalAlpha(args.vg, 0.18f);
 		}
 		PJ301MPort::draw(args);
 		if (m && m->triggers[portId - Longhand::TRIGGER_INPUT].active) {
+			// The lane's color, over the jack's rim so that neighbors can sit side by side.
+			nvgBeginPath(args.vg);
+			nvgCircle(args.vg, box.size.x / 2, box.size.y / 2, 10.7f);
+			nvgStrokeColor(args.vg, LANE_COLORS[m->triggers[portId - Longhand::TRIGGER_INPUT].lane]);
+			nvgStrokeWidth(args.vg, 3.f);
+			nvgStroke(args.vg);
 			DrawScreen::text(args.vg, box.size.x / 2, box.size.y / 2, Longhand::triggerName(portId - Longhand::TRIGGER_INPUT), 8.f,
 				nvgRGB(0xff, 0xff, 0xff), NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE);
 		}
+		nvgRestore(args.vg);
 	}
 
 	void appendContextMenu(Menu* menu) override {
@@ -856,6 +887,17 @@ struct TriggerBar : OpaqueWidget {
 					APP->history->push(triggersAction(module, "add child marker", before));
 			}, full));
 		}
+		menu->addChild(new MenuSeparator);
+		menu->addChild(createSubmenuItem("Clear triggers and markers", "", [=](Menu* menu) {
+			auto count = [=](int lane) {
+				int n = triggersOn(module, lane).size();
+				return n == 0 ? std::string("none") : string::f(n == 1 ? "%d input" : "%d inputs", n);
+			};
+			for (int i = 0; i < NUM_LANES; i++)
+				menu->addChild(createMenuItem(string::f("Lane %d", i + 1), count(i), [=]() { clearTriggers(module, i); }, triggersOn(module, i).empty()));
+			menu->addChild(new MenuSeparator);
+			menu->addChild(createMenuItem("Every lane", count(-1), [=]() { clearTriggers(module, -1); }, triggersOn(module, -1).empty()));
+		}, used == 0));
 	}
 
 	void onDragMove(const DragMoveEvent& e) override {
@@ -1285,10 +1327,6 @@ struct LonghandWidget : ModuleWidget {
 		if (json_t* j = json_object_get(root, "beats"))
 			if (json_number_value(j) > 0.0)
 				module->setLength(i, json_number_value(j));
-		if (json_t* j = json_object_get(root, "min"))
-			module->params[Longhand::MIN_PARAM + i].setValue(clamp((float) json_number_value(j), -MAX_VOLTS, MAX_VOLTS));
-		if (json_t* j = json_object_get(root, "max"))
-			module->params[Longhand::MAX_PARAM + i].setValue(clamp((float) json_number_value(j), 0.f, MAX_VOLTS));
 		return true;
 	}
 

@@ -292,12 +292,12 @@ drawing on it.
 
 | Control | What it does |
 |---|---|
-| **SPEED** | How fast the lane plays, from 1/16 speed to 16 times. When SYNC is on, it steps through halves and doubles. |
+| **SPEED** | How fast the lane plays, from 1/16 speed to 16 times. When SYNC is on, it steps through halves and doubles, and each change starts on the next beat. The lane carries on from where it is. |
 | **SYNC** | Keeps the lane in time with the clock, or lets it run freely. |
 | **DIR** | Forward, backward, or back and forth. Playback turns around right where it is. |
-| **LENGTH** | How long the lane is before it repeats, from 1 beat to 64 bars. |
-| **BI/UNI** | Bipolar swings above and below 0 V, with 0 V in the middle of the lane. Unipolar only goes up from 0 V, at the bottom. |
-| **MIN**, **MAX** | The lowest and highest voltages the lane can reach, up to 10 V either way. |
+| **LENGTH** | How long the lane is before it repeats, from 1 beat to 64 bars. Playback stays where it is when you change it, unless that spot is past the new end. |
+| **BI/UNI** | Bipolar swings above and below 0 V, with 0 V in the middle of the lane. Unipolar only goes up from 0 V, at the bottom, and cuts off anything you drew below it. |
+| **MIN**, **MAX** | The lowest and highest voltages the lane can reach, up to 10 V either way. Turning them doesn't change the voltages you've drawn, but anything outside them is cut off flat. Widen them again and it comes back. |
 | **AMP CV** | Changes the size of the shape. 0 V leaves it as drawn, −10 V flattens it to nothing, and +10 V stretches it until its peak fills the range. |
 | **RESET** | Sends the lane back to its start. |
 | **OUT** | The lane's voltage. |
@@ -318,6 +318,9 @@ Each jack has a letter, and its markers are numbered in the order they play: A1,
 Drag a marker's triangle to move it, or right-click it to remove it. For the finest
 placement, zoom in first. You can have up to 16 trigger inputs with up to 16 markers each.
 Resetting a lane also starts its markers over from the first one.
+
+**Clear triggers and markers**, in the same menu, removes them from one lane or from every
+lane. Your drawings stay as they are.
 
 ### Recording with the knob
 

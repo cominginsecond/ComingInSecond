@@ -553,7 +553,7 @@ struct DrawScreen : OpaqueWidget {
 			line(vg, 0, y, w, y, zeroLine ? nvgRGB(0xb0, 0xb0, 0xb0) : nvgRGB(0x2c, 0x2c, 0x2c), zeroLine ? 1.f : 0.8f);
 			bool ends = k == 0 || k == divisions;
 			if (isExpanded() || ends || zeroLine) {
-				float volts = module ? module->heightToVolts(i, height) : bipolar ? 10.f * height - 5.f : 10.f * height;
+				float volts = module ? module->heightToVolts(i, height) : bipolar ? 10.f * height - 5.f : 5.f * height;
 				if (std::fabs(volts) < 0.0005f)
 					volts = 0.f;
 				std::string s = string::f(volts > 0.f ? "+%.3g V" : "%.3g V", volts);
@@ -573,7 +573,17 @@ struct DrawScreen : OpaqueWidget {
 		}
 	}
 
+	/** A lane's shape. While DEPTH or the amplitude CV is changing it, the bright line is what comes out, and the
+	drawing stays faintly behind it. */
 	void drawWave(NVGcontext* vg, int i, float width) {
+		float gain = module ? module->lanes[i].gain : 1.f;
+		bool changed = std::fabs(gain - 1.f) > 0.001f;
+		drawShape(vg, i, width, 1.f, changed ? 0.3f : 1.f);
+		if (changed)
+			drawShape(vg, i, width, gain, 1.f);
+	}
+
+	void drawShape(NVGcontext* vg, int i, float width, float gain, float alpha) {
 		View v = viewOf(i);
 		Rect r = laneRect(i);
 		int columns = (int) box.size.x;
@@ -603,7 +613,7 @@ struct DrawScreen : OpaqueWidget {
 			const std::vector<float>& points = module->lanes[i].points;
 			int end = std::min((int) std::ceil(first + v.width * count) + 1, total - 1);
 			for (int k = std::max((int) first - 1, 0); k <= end; k++)
-				point((k - first) / perColumn, module->voltsToHeight(i, points[k]));
+				point((k - first) / perColumn, module->voltsToHeight(i, points[k], gain));
 		}
 		else {
 			// Several points per pixel: draw each column's lowest and highest, so no peak is lost.
@@ -618,22 +628,22 @@ struct DrawScreen : OpaqueWidget {
 					lo = std::min(lo, points[k]);
 					hi = std::max(hi, points[k]);
 				}
-				lo = module->voltsToHeight(i, lo);
-				hi = module->voltsToHeight(i, hi);
+				lo = module->voltsToHeight(i, lo, gain);
+				hi = module->voltsToHeight(i, hi, gain);
 				bool rising = points[b - 1] >= points[a];
 				point(c, rising ? lo : hi);
 				point(c + 0.5f, rising ? hi : lo);
 			}
 		}
 		nvgLineJoin(vg, NVG_ROUND);
-		nvgStrokeColor(vg, LANE_COLORS[i]);
+		nvgStrokeColor(vg, nvgTransRGBAf(LANE_COLORS[i], alpha));
 		nvgStrokeWidth(vg, width);
 		nvgStroke(vg);
 	}
 
 	void drawPlayhead(NVGcontext* vg, int i) {
-		// During the count-in, only the numbers move.
-		if (!module || module->recState == Longhand::REC_COUNT_IN)
+		// During the count-in, only the numbers move. The recording lane's cursor waits where it will start.
+		if (!module || (module->recState == Longhand::REC_COUNT_IN && i != module->recLane))
 			return;
 		View v = viewOf(i);
 		Rect r = laneRect(i);
@@ -675,7 +685,7 @@ struct DrawScreen : OpaqueWidget {
 		std::string s = upper(beatsText(shownBeats(i))) + "   " + module->speedText(i);
 		NVGcolor color = nvgRGB(0x9a, 0x9a, 0x9a);
 		if (isRecording(i)) {
-			s = "RECORDING   " + string::f("%d.%d", (int) module->recPos / BEATS_PER_BAR + 1, (int) module->recPos % BEATS_PER_BAR + 1);
+			s = "RECORDING   " + string::f("%d.%d", (int) module->lanes[i].position / BEATS_PER_BAR + 1, (int) module->lanes[i].position % BEATS_PER_BAR + 1);
 			color = COLOR_REC;
 		}
 		text(vg, 20.f, y, s, 9.f, color, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE);
@@ -1154,12 +1164,13 @@ struct LonghandWidget : ModuleWidget {
 	void jackIn(float xMm, float yMm, int input) {
 		addInput(createInputCentered<PJ301MPort>(mm2px(Vec(xMm, yMm)), module, input));
 	}
-	void button(float xMm, float yMm, float widthMm, int param, std::function<Face()> face) {
+	FaceButton* button(float xMm, float yMm, float widthMm, int param, std::function<Face()> face) {
 		FaceButton* b = createParam<FaceButton>(Vec(), module, param);
 		b->box.size = mm2px(Vec(widthMm, 7.2f));
 		b->box.pos = mm2px(Vec(xMm, yMm)).minus(b->box.size.div(2));
 		b->face = face;
 		addParam(b);
+		return b;
 	}
 
 	LonghandWidget(Longhand* module) {
@@ -1176,14 +1187,14 @@ struct LonghandWidget : ModuleWidget {
 		// A row of controls on each side of every lane.
 		const float headerY = 14.6f;
 		const float xSelect = 8.f, xSpeed = 19.5f, xSync = 31.f, xDir = 42.5f, xLength = 54.f;
-		const float xPolarity = 263.3f, xMin = 274.8f, xMax = 285.8f, xAmp = 297.3f, xReset = 309.3f, xOut = 321.2f;
+		const float xPolarity = 263.3f, xRange = 274.8f, xDepth = 285.8f, xAmp = 297.3f, xReset = 309.3f, xOut = 321.2f;
 		label(xSpeed, headerY, "SPEED");
 		label(xSync, headerY, "SYNC");
 		label(xDir, headerY, "DIR");
 		label(xLength, headerY, "LENGTH");
 		label(xPolarity, headerY, "BI/UNI");
-		label(xMin, headerY, "MIN");
-		label(xMax, headerY, "MAX");
+		label(xRange, headerY, "RANGE");
+		label(xDepth, headerY, "DEPTH");
 		label(xAmp, headerY, "AMP CV");
 		label(xReset, headerY, "RESET");
 		label(xOut, headerY, "OUT");
@@ -1205,8 +1216,12 @@ struct LonghandWidget : ModuleWidget {
 				bool bipolar = module ? module->lanes[i].bipolar : i != 1;
 				return Face{bipolar ? "BI" : "UNI", FaceButton::NONE, true, COLOR_BLUE};
 			});
-			knob(xMin, y, Longhand::MIN_PARAM + i);
-			knob(xMax, y, Longhand::MAX_PARAM + i);
+			button(xRange, y, 10.f, Longhand::RANGE_PARAM + i, [=]() {
+				bool bipolar = module ? module->lanes[i].bipolar : i != 1;
+				int volts = module ? (int) module->rangeVolts(i) : 5;
+				return Face{string::f(bipolar ? "\u00b1%d V" : "%d V", volts), FaceButton::NONE, false, COLOR_BLUE};
+			})->momentary = false;
+			knob(xDepth, y, Longhand::DEPTH_PARAM + i);
 			jackIn(xAmp, y, Longhand::AMP_INPUT + i);
 			jackIn(xReset, y, Longhand::LANE_RESET_INPUT + i);
 			addOutput(createOutputCentered<PJ301MPort>(mm2px(Vec(xOut, y)), module, Longhand::LANE_OUTPUT + i));
@@ -1332,8 +1347,7 @@ struct LonghandWidget : ModuleWidget {
 
 	static json_t* saveShape(Longhand* module, int i) {
 		json_t* root = module->shapeToJson(i);
-		json_object_set_new(root, "min", json_real(module->minVolts(i)));
-		json_object_set_new(root, "max", json_real(module->maxVolts(i)));
+		json_object_set_new(root, "range", json_real(module->rangeVolts(i)));
 		return root;
 	}
 

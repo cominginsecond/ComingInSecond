@@ -297,8 +297,9 @@ drawing on it.
 | **DIR** | Forward, backward, or back and forth. Playback turns around right where it is. |
 | **LENGTH** | How long the lane is before it repeats, from 1 beat to 64 bars. Playback stays where it is when you change it, unless that spot is past the new end. |
 | **BI/UNI** | Bipolar swings above and below 0 V, with 0 V in the middle of the lane. Unipolar only goes up from 0 V, at the bottom, and cuts off anything you drew below it. |
-| **MIN**, **MAX** | The lowest and highest voltages the lane can reach, up to 10 V either way. Turning them doesn't change the voltages you've drawn, but anything outside them is cut off flat. Widen them again and it comes back. |
-| **AMP CV** | Changes the size of the shape. 0 V leaves it as drawn, −10 V flattens it to nothing, and +10 V stretches it until its peak fills the range. |
+| **RANGE** | How many volts the lane covers: 1, 2, 5 or 10 V. Click to step through them. A small range gives you more room to draw small movements. It doesn't change the voltages you've drawn, but anything outside the range is cut off flat. Widen it again and it comes back. |
+| **DEPTH** | The size of the whole shape, from full down to nothing. When it's turned down, the screen shows the smaller shape with your drawing faintly behind it. |
+| **AMP CV** | Changes the size of the shape from where DEPTH sets it. 0 V leaves it alone, −10 V flattens it to nothing, and +10 V stretches it until its peak fills the range. The screen shows the changed shape as it moves, with your drawing faintly behind it. |
 | **RESET** | Sends the lane back to its start. |
 | **OUT** | The lane's voltage. |
 
@@ -327,13 +328,16 @@ lane. Your drawings stay as they are.
 Pick a lane, press **REC** and turn the **RECORD KNOB**. The lane takes on every move you
 make, replacing what was there.
 
+Recording starts from wherever the lane is playing, and carries on round the loop. To record
+a lane from the beginning, press **STOP** until it goes back to the start, then press **REC**.
+
 | Control | What it does |
 |---|---|
 | **PLAY** | Plays or pauses all four lanes. |
 | **STOP** | Stops. Press it again to go back to the start. |
 | **REC** | Starts recording the selected lane. Press it again to finish. |
-| **COUNT-IN** | Counts off two bars on the screen before recording starts. |
-| **REC LENGTH**, **BEATS/BARS** | How long to record, up to 64 beats or bars. The lane is set to that length. Turned all the way down, it records until you press REC again. |
+| **COUNT-IN** | Counts off two bars on the screen before recording starts. The lane waits where it is, then carries on from there. |
+| **REC LENGTH**, **BEATS/BARS** | How long to record, up to 64 beats or bars. Turned all the way down, it records until you press REC again. When you record from the beginning, the lane is set to the length you recorded. |
 | **LOOP REC** | With a set length, keeps recording over itself, round and round, until you press REC again. |
 
 ### Clock

@@ -3,7 +3,8 @@
 [VCV Rack 2](https://vcvrack.com) modules by **Coming in Second**, also ported to the
 [4ms MetaModule](https://4mscompany.com/metamodule). The plugin contains
 [QSeq 4, 8 and 16](#qseq-4-8-and-16), [VibraLFo](#vibralfo), [BLOOTH](#blooth),
-[GOBETWEEN](#gobetween) and [Evan's Howl](#evans-howl).
+[GOBETWEEN](#gobetween), [Evan's Howl](#evans-howl) and [Longhand](#longhand). Longhand is
+for VCV Rack only.
 
 ## Download
 
@@ -268,6 +269,92 @@ The MetaModule has two versions of Evan's Howl. Pick the one that suits your set
   sequences. To quantize a channel to semitones, open the module's menu.
 
 In both versions, the XMOD switches are knobs. Turn one past halfway to switch it on.
+
+## Longhand
+
+<img src="docs/longhand.png" alt="Longhand panel in VCV Rack" width="850">
+
+Longhand is a four-lane LFO that you draw by hand. Sketch a shape across its wide screen
+with the mouse, or record one by turning a knob. Each lane has its own output, speed,
+length and direction. Longhand is for VCV Rack only.
+
+### Drawing
+
+Drag on a lane to draw. Click without dragging to play from that spot, which is handy for
+hearing part of what you just drew. **CLEAR** on each lane wipes it back to 0 V.
+
+Drawing, clearing, recording and trigger changes can be undone with Ctrl+Z.
+
+### Each lane
+
+The number buttons on the left pick the lane you're working on. You can also just start
+drawing on it.
+
+| Control | What it does |
+|---|---|
+| **SPEED** | How fast the lane plays, from 1/16 speed to 16 times. When SYNC is on, it steps through halves and doubles. |
+| **SYNC** | Keeps the lane in time with the clock, or lets it run freely. |
+| **DIR** | Forward, backward, or back and forth. Playback turns around right where it is. |
+| **LENGTH** | How long the lane is before it repeats, from 1 beat to 64 bars. |
+| **BI/UNI** | Bipolar swings above and below 0 V, with 0 V in the middle of the lane. Unipolar only goes up from 0 V, at the bottom. |
+| **MIN**, **MAX** | The lowest and highest voltages the lane can reach, up to 10 V either way. |
+| **AMP CV** | Changes the size of the shape. 0 V leaves it as drawn, −10 V flattens it to nothing, and +10 V stretches it until its peak fills the range. |
+| **RESET** | Sends the lane back to its start. |
+| **OUT** | The lane's voltage. |
+
+### Trigger inputs
+
+You can add your own trigger inputs, each one tied to an exact spot in a lane. When a
+trigger arrives, the lane jumps to that spot and carries on playing from there.
+
+Pick a lane, then right-click the bar above the screen where you want the jump to go:
+
+- **Add trigger input here** makes a new jack, with a marker at that spot.
+- **Add child marker to trigger A** gives a jack you already have another spot to jump to.
+  Each trigger goes to the next marker in the order you added them, then back around to
+  the first.
+
+Each jack has a letter, and its markers are numbered in the order they play: A1, A2, A3.
+Drag a marker's triangle to move it, or right-click it to remove it. For the finest
+placement, zoom in first. You can have up to 16 trigger inputs with up to 16 markers each.
+Resetting a lane also starts its markers over from the first one.
+
+### Recording with the knob
+
+Pick a lane, press **REC** and turn the **RECORD KNOB**. The lane takes on every move you
+make, replacing what was there.
+
+| Control | What it does |
+|---|---|
+| **PLAY** | Plays or pauses all four lanes. |
+| **STOP** | Stops. Press it again to go back to the start. |
+| **REC** | Starts recording the selected lane. Press it again to finish. |
+| **COUNT-IN** | Counts off two bars on the screen before recording starts. |
+| **REC LENGTH**, **BEATS/BARS** | How long to record, up to 64 beats or bars. The lane is set to that length. Turned all the way down, it records until you press REC again. |
+| **LOOP REC** | With a set length, keeps recording over itself, round and round, until you press REC again. |
+
+### Clock
+
+| Jack or knob | What it does |
+|---|---|
+| **CLOCK** | Sets the tempo from an external clock. It expects one pulse per beat, and other rates are in the right-click menu. |
+| **RESET** | Sends all four lanes back to the start. |
+| **BPM** | The tempo when CLOCK isn't patched. Lanes with SYNC off always follow this knob. |
+| **CLICK** | A metronome click for the count-in. Patch it to your mixer to hear it. |
+
+### Getting around the screen
+
+| Control | What it does |
+|---|---|
+| **VIEW** | Shows all four lanes, or only the selected one across the whole screen. |
+| **ZOOM TIME** | Zooms in around the playback position. The mouse wheel zooms in around the mouse instead. |
+| **ZOOM VOLTS** | Zooms in on the voltage, for small, careful drawing. Alt+wheel does the same. |
+| **SCROLL** | Moves through the lane when you're zoomed in. You can also drag the bar under the screen, use Shift+wheel, or Shift+drag. |
+
+### Right-click menu
+
+Each lane has a submenu for copying its shape to another lane, clearing it, or saving it
+to a file and loading it back.
 
 ## Installing
 

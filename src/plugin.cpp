@@ -15,6 +15,9 @@ void init(Plugin* p) {
 	p->addModel(modelBlooth);
 	p->addModel(modelGoBetween);
 	p->addModel(modelEvansHowl);
+#ifndef METAMODULE
+	p->addModel(modelLonghand);
+#endif
 #ifdef METAMODULE
 	p->addModel(modelEvansHowlKnobs);
 #endif

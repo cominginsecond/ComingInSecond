@@ -318,7 +318,11 @@ Pick a lane, then right-click the bar above the screen where you want the jump t
 Each jack has a letter, and its markers are numbered in the order they play: A1, A2, A3.
 Drag a marker's triangle to move it, or right-click it to remove it. For the finest
 placement, zoom in first. You can have up to 16 trigger inputs with up to 16 markers each.
-Resetting a lane also starts its markers over from the first one.
+Resetting a lane also starts its markers over from the first one. Triggers do nothing while
+Longhand is paused or stopped.
+
+**Snap markers and triggers to**, in the same menu, lines markers up with 1/16, 1/8, 1/4, 1/2 or
+whole notes as you add or drag them. Markers you've already placed stay where they are.
 
 **Clear triggers and markers**, in the same menu, removes them from one lane or from every
 lane. Your drawings stay as they are.
@@ -326,19 +330,21 @@ lane. Your drawings stay as they are.
 ### Recording with the knob
 
 Pick a lane, press **REC** and turn the **RECORD KNOB**. The lane takes on every move you
-make, replacing what was there.
+make, replacing what was there. While you record, the new part is drawn in dots, so you can
+tell it from the old shape.
 
-Recording starts from wherever the lane is playing, and carries on round the loop. To record
-a lane from the beginning, press **STOP** until it goes back to the start, then press **REC**.
+Recording starts from wherever the lane is playing. **RECORD MODE** sets how long it goes on:
+to begin with, once around the lane's LENGTH. To record a lane from the beginning, press **STOP** until it goes back to the start, then press **REC**.
 
 | Control | What it does |
 |---|---|
-| **PLAY** (Space) | Plays or pauses all four lanes. |
-| **STOP** (S) | Stops. Press it again to go back to the start. |
+| **PLAY** (Space) | Plays or pauses all four lanes. Pausing holds each lane's voltage. |
+| **STOP** (S) | Stops, and sends every lane to 0 V. Press it again to go back to the start. |
 | **REC** (R) | Starts recording the selected lane. Press it again to finish. |
-| **COUNT-IN** | Counts off two bars on the screen before recording starts. The lane waits where it is, then carries on from there. |
-| **REC LENGTH**, **BEATS/BARS** | How long to record, up to 64 beats or bars. Turned all the way down, it records until you press REC again. When you record from the beginning, the lane is set to the length you recorded. |
-| **LOOP REC** | With a set length, keeps recording over itself, round and round, until you press REC again. |
+| **COUNT-IN** | Counts off one bar on the screen before recording starts, or two if you set **Count-in length** in the right-click menu. The lane waits where it is, then carries on from there. It's off to begin with. |
+| **RECORD MODE: ONCE** | Records once around the lane, then plays straight on. |
+| **RECORD MODE: LOOP** | Keeps recording over itself, round and round the lane, until you press REC again. The lane's length stays the same. |
+| **RECORD MODE: OPEN** | Records until you press REC again. When you record past the end of the lane, the lane gets longer to fit, up to 64 bars. If you stop before the end, its length stays the same. A lane playing backward doesn't get longer: it keeps going round until you press REC. |
 
 The keys in brackets work while the mouse is over Longhand, including while you're turning the
 RECORD KNOB.
@@ -359,7 +365,7 @@ RECORD KNOB.
 | **VIEW** | Shows all four lanes, or only the selected one across the whole screen. |
 | **ZOOM TIME** | Zooms in around the playback position. The mouse wheel zooms in around the mouse instead. |
 | **ZOOM VOLTS** | Zooms in on the voltage, for small, careful drawing. Alt+wheel does the same. |
-| **SCROLL** | Moves through the lane when you're zoomed in. You can also drag the bar under the screen, use Shift+wheel, or Shift+drag. |
+| **SCROLL** | Moves through the lane when you're zoomed in. While a lane plays, the view follows its playback position, so pause first to look somewhere else. You can also drag the bar under the screen, use Shift+wheel, or Shift+drag. |
 
 ### Right-click menu
 
@@ -371,6 +377,9 @@ Pick a sine, triangle, square, up ramp or down ramp, then how long each cycle la
 1/16 note to 16 measures. The shape replaces what's in the lane, fills its RANGE, and repeats
 to fill its LENGTH. If the cycles don't fit evenly, the lane gets longer. SPEED goes back to
 x1 so the timing is right.
+
+**Snap start of recording to** makes recording wait for the next 1/16, 1/8, 1/4, 1/2 or whole
+note, so it starts in time. With COUNT-IN on, the full count starts there instead.
 
 ## Shorthand
 
@@ -397,11 +406,11 @@ so far.
 | Control | What it does |
 |---|---|
 | **RECORD** | The knob whose movements are recorded. All the way down is the lowest voltage, all the way up is the highest. |
-| **STOP** | Stops, and goes back to the start. |
+| **STOP** | Stops, goes back to the start, and sends the output to 0 V. |
 | **PAUSE** | Stops where it is, and holds that voltage. |
 | **PLAY** | Plays the recording, round and round. |
 | **REC** | Starts recording. |
-| **COUNT-IN** | Counts off two bars on the screen before recording starts. The LFO waits where it is, then carries on from there. |
+| **COUNT-IN** | Counts off one bar on the screen before recording starts, or two if you set **Count-in length** in the right-click menu. The LFO waits where it is, then carries on from there. It's off to begin with. |
 | **LOOP REC** | Keeps recording over itself, round and round, until you stop it. |
 
 ### Playing it back
@@ -428,7 +437,12 @@ so far.
 | **OUT** | The recorded voltage. |
 | **CLICK** | A metronome click for the count-in. Patch it to your mixer to hear it. |
 
-The right-click menu can also undo your last recording, or bring it back.
+### Right-click menu
+
+**Snap start of recording to** makes recording wait for the next 1/16, 1/8, 1/4, 1/2 or whole
+note, so it starts in time. With COUNT-IN on, the full count starts there instead.
+
+The menu can also undo your last recording, or bring it back.
 
 ### In VCV Rack
 

@@ -10,7 +10,6 @@ static const int POINTS_PER_BEAT = 192;
 static const int MAX_BEATS = 256;  // 64 bars of 4/4
 static const int MAX_POINTS = MAX_BEATS * POINTS_PER_BEAT;
 static const int BEATS_PER_BAR = 4;
-static const int COUNT_IN_BEATS = 2 * BEATS_PER_BAR;
 static const float MAX_VOLTS = 10.f;
 /** The settings of RANGE, in volts. */
 static const int NUM_RANGES = 4;
@@ -27,6 +26,26 @@ static const float START_GRACE_SECONDS = 1.f;
 static const NVGcolor COLOR_WAVE = nvgRGB(0x1e, 0x90, 0xff);
 static const NVGcolor COLOR_PLAY = nvgRGB(0x3d, 0xdc, 0x84);
 static const NVGcolor COLOR_REC = nvgRGB(0xff, 0x40, 0x40);
+
+
+/** What the snapping menus offer, in beats. */
+static const std::vector<float> SNAPS = {0.25f, 0.5f, 1.f, 2.f, 4.f, 0.f};
+static const std::vector<std::string> SNAP_NAMES = {"1/16 note", "1/8 note", "1/4 note", "1/2 note", "Whole note", "No snapping"};
+
+static int snapIndex(float snap) {
+	return std::find(SNAPS.begin(), SNAPS.end(), snap) - SNAPS.begin();
+}
+
+/** A saved setting, or no snapping if it isn't one of the choices. */
+static float snapFromJson(json_t* j) {
+	int k = snapIndex(json_number_value(j));
+	return k < (int) SNAPS.size() ? SNAPS[k] : 0.f;
+}
+
+/** The first line of the grid at or after a beat. */
+static double nextSnap(double beats, float snap) {
+	return snap > 0.f ? std::ceil(beats / snap - 1e-9) * snap : beats;
+}
 
 
 /** LENGTH knob position (log2 of beats) to a length: whole beats up to 4 bars, then whole bars. */
@@ -92,9 +111,13 @@ struct Shorthand : Module {
 	bool bipolar = true;
 	int direction = FORWARD;
 	int range = 2;
-	bool countIn = true;
+	bool countIn = false;
+	/** How long the count-in is, 1 or 2. */
+	int countInBars = 1;
 	bool loopRec = false;
 	int pulsesPerBeat = 1;
+	/** The grid that the start of a recording snaps to, in beats, or 0. */
+	float recSnap = 0.f;
 
 	bool running = true;
 	/** The speed it is playing at. When synced, a new one is taken up on the next beat. */
@@ -138,6 +161,9 @@ struct Shorthand : Module {
 	// Recording.
 	RecordState recState = REC_OFF;
 	double recStart = 0.0;     // master beat where recording begins
+	bool counting = false;     // whether there is a count-in before it
+	int countBeats = BEATS_PER_BAR;  // and how long it is
+	double countFrom = 0.0;    // master beat where the count starts
 	double recPos = 0.0;       // beats recorded
 	double recBeats = 0.0;     // beats to record: once round
 	int64_t recPointsLeft = 0;
@@ -205,7 +231,7 @@ struct Shorthand : Module {
 		configParam<LengthQuantity>(LENGTH_PARAM, 0.f, 8.f, 4.f, "Length");
 		configSwitch(POLARITY_PARAM, 0.f, 1.f, 1.f, "Polarity", {"Unipolar", "Bipolar"});
 		configSwitch(RANGE_PARAM, 0.f, NUM_RANGES - 1, 2.f, "Range", {"1 V", "2 V", "5 V", "10 V"});
-		configSwitch(COUNT_IN_PARAM, 0.f, 1.f, 1.f, "Two-bar count-in", {"Off", "On"})->randomizeEnabled = false;
+		configSwitch(COUNT_IN_PARAM, 0.f, 1.f, 0.f, "Count-in before recording", {"Off", "On"})->randomizeEnabled = false;
 		configSwitch(LOOP_REC_PARAM, 0.f, 1.f, 0.f, "Keep recording round the loop", {"Off", "On"})->randomizeEnabled = false;
 		configParam(BPM_PARAM, 30.f, 300.f, 120.f, "Tempo without a clock", " BPM")->randomizeEnabled = false;
 		configParam(DEPTH_PARAM, 0.f, 1.f, 1.f, "Depth", "%", 0.f, 100.f)->smoothEnabled = true;
@@ -221,6 +247,8 @@ struct Shorthand : Module {
 	void onReset(const ResetEvent& e) override {
 		Module::onReset(e);
 		pulsesPerBeat = 1;
+		recSnap = 0.f;
+		countInBars = 1;
 		setPoints(std::vector<float>(MAX_POINTS, 0.f));
 		loadSettings();
 		restart();
@@ -468,9 +496,9 @@ struct Shorthand : Module {
 		awaitPulse = wasClocked && !(pulseSeen && sincePulse < RESET_GRACE_SECONDS);
 		origin = travelled = 0.0;
 		setOctaves(knobOctaves());
-		recStart = holdFrom = holdUntil = 0.0;
+		recStart = holdFrom = holdUntil = countFrom = 0.0;
 		if (recState == REC_COUNT_IN)
-			recStart = holdUntil = countIn ? COUNT_IN_BEATS : 0.0;
+			recStart = holdUntil = counting ? countBeats : 0.0;
 		else if (recState == REC_ON)
 			startPass(0.0);
 		sinceStart = 1e6f;
@@ -575,6 +603,9 @@ struct Shorthand : Module {
 	// ---- Recording ------------------------------------------------------------------------------
 
 	bool held() {
+		// Without sync, it mustn't set off before the pulse that recording starts on.
+		if (recState == REC_COUNT_IN && awaitPulse)
+			return true;
 		return master >= holdFrom - 1e-9 && master < holdUntil - 1e-9;
 	}
 
@@ -601,19 +632,38 @@ struct Shorthand : Module {
 			setDistance(startDistance);
 		}
 		start();
-		double beat = std::ceil(master - 1e-9);
-		if (countIn)
-			recStart = beat + COUNT_IN_BEATS;
-		else if (awaitPulse)
-			recStart = (double) pulse / pulsesPerBeat;
-		else
-			recStart = justStarted && wasClocked ? beat : master;
-		// The play head waits where it is. If it is playing in sync it runs on to the beat first, where
-		// the count starts, so that it is still in time afterwards.
-		holdFrom = playing && countIn && sync ? beat : master;
+		double now = awaitPulse ? (double) pulse / pulsesPerBeat : master;
+		// Set back to where it was while the clock ran on: it has to wait there.
+		bool pinned = justStarted && wasClocked;
+		counting = countIn;
+		countBeats = countInBars * BEATS_PER_BAR;
+		// The play head waits through the count, which is whole bars, so that it is still in time afterwards.
+		if (counting && recSnap > 0.f) {
+			// It plays on to the next line of the grid, and the count starts there.
+			countFrom = nextSnap(now, recSnap);
+			recStart = countFrom + countBeats;
+			holdFrom = pinned ? master : countFrom;
+		}
+		else if (counting) {
+			// The count starts at once, from the nearest beat. From a standstill, that is wherever it stands.
+			double beat = playing || pinned ? std::round(now) : now;
+			countFrom = master;
+			recStart = beat + countBeats;
+			if (playing && sync && beat < master)
+				origin += master - beat;
+			holdFrom = playing && sync ? std::max(beat, master) : master;
+		}
+		else {
+			recStart = nextSnap(pinned ? std::ceil(now - 1e-9) : now, recSnap);
+			holdFrom = recSnap > 0.f && !pinned ? recStart : master;
+		}
 		holdUntil = recStart;
 		sinceStart = 1e6f;
+		// Joining the count partway through a beat, leave out that beat's click. It would be off the beat.
 		lastClickBeat = -1;
+		double left = std::ceil(recStart - master - 1e-9);
+		if (counting && !awaitPulse && left - (recStart - master) > 0.1)
+			lastClickBeat = countBeats - (int64_t) left;
 		recState = REC_COUNT_IN;
 	}
 
@@ -724,6 +774,22 @@ struct Shorthand : Module {
 		return v;
 	}
 
+	/** Whether it can't start until a clock that isn't running does. */
+	bool waitingForClock() {
+		return awaitPulse && !(pulseSeen && sincePulse < 2.5f * pulsePeriod);
+	}
+
+	/** Whether it is still playing on to the line of the grid where the count starts. */
+	bool beforeCount() {
+		return counting && master < countFrom - 1e-9;
+	}
+
+	/** The count to show before recording starts, 1 to 4 and round again. */
+	int countInNumber() {
+		int left = clamp((int) std::ceil(countInLeft() - 1e-9), 1, countBeats);
+		return (countBeats - left) % BEATS_PER_BAR + 1;
+	}
+
 	/** Beats left before recording starts, or 0. */
 	double countInLeft() {
 		return recState == REC_COUNT_IN ? std::max(0.0, recStart - master) : 0.0;
@@ -731,9 +797,9 @@ struct Shorthand : Module {
 
 	float processClick(float dt) {
 		if (recState == REC_COUNT_IN && running && !awaitPulse) {
-			// Beat number within the count-in, 0 to 7. Before it starts this is negative.
-			int64_t beat = COUNT_IN_BEATS - (int64_t) std::ceil(recStart - master - 1e-9);
-			if (countIn && beat >= 0 && beat < COUNT_IN_BEATS && beat != lastClickBeat) {
+			// Beat number within the count-in, from 0. Before it starts this is negative.
+			int64_t beat = countBeats - (int64_t) std::ceil(recStart - master - 1e-9);
+			if (counting && beat >= 0 && beat < countBeats && beat != lastClickBeat) {
 				lastClickBeat = beat;
 				clickTime = 0.f;
 				clickAccent = beat % BEATS_PER_BAR == 0;
@@ -791,7 +857,9 @@ struct Shorthand : Module {
 		}
 		gain = amplitudeGain();
 		float x = clamp(voltsToExcursion(volts) * gain, -1.f, 1.f);
-		outputs[LFO_OUTPUT].setVoltage(x * RANGES[range]);
+		// Pausing holds the voltage, but stopping lets go of it.
+		bool stopped = !running && transport == STOP;
+		outputs[LFO_OUTPUT].setVoltage(stopped ? 0.f : x * RANGES[range]);
 	}
 
 	// ---- Saving ---------------------------------------------------------------------------------
@@ -812,6 +880,8 @@ struct Shorthand : Module {
 		json_object_set_new(root, "pointsPerBeat", json_integer(POINTS_PER_BEAT));
 		json_object_set_new(root, "volts", json_string(string::toBase64(bytes).c_str()));
 		json_object_set_new(root, "pulsesPerBeat", json_integer(pulsesPerBeat));
+		json_object_set_new(root, "countInBars", json_integer(countInBars));
+		json_object_set_new(root, "recSnap", json_real(recSnap));
 		return root;
 	}
 
@@ -833,6 +903,8 @@ struct Shorthand : Module {
 		}
 		if (json_t* j = json_object_get(root, "pulsesPerBeat"))
 			pulsesPerBeat = clamp((int) json_integer_value(j), 1, 96);
+		countInBars = json_integer_value(json_object_get(root, "countInBars")) == 2 ? 2 : 1;
+		recSnap = snapFromJson(json_object_get(root, "recSnap"));
 		// Params load first, so the knobs are already where they were saved. One left at REC plays.
 		loadSettings();
 		restart();
@@ -1036,7 +1108,7 @@ struct Screen : TransparentWidget {
 			if (module->recState != Shorthand::REC_OFF) {
 				icon = DOT;
 				color = COLOR_REC;
-				s = module->recState == Shorthand::REC_ON ? "REC" + place : "READY";
+				s = module->recState == Shorthand::REC_ON ? "REC" + place : module->counting && !module->beforeCount() ? "COUNT" : "READY";
 			}
 			else if (!module->running) {
 				bool stopped = module->transport == Shorthand::STOP;
@@ -1082,15 +1154,17 @@ struct Screen : TransparentWidget {
 			return;
 		std::string s = "READY";
 		float size = 30.f;
-		int left = (int) std::ceil(module->countInLeft() - 1e-9);
-		if (module->awaitPulse) {
+		// The MetaModule keeps the size of the first text drawn in each place, so the small text has its own.
+		float y = strip + (box.size.y - strip) / 2 + (SMALL_SCREEN ? 6.f : 0.f);
+		if (module->waitingForClock()) {
 			s = "WAITING FOR CLOCK";
 		}
-		else if (module->countIn && left >= 1 && left <= COUNT_IN_BEATS) {
-			s = string::f("%d", (COUNT_IN_BEATS - left) % BEATS_PER_BAR + 1);
+		else if (module->counting && !module->beforeCount()) {
+			s = std::to_string(module->countInNumber());
 			size = 100.f;
+			y = strip + (box.size.y - strip) / 2;
 		}
-		text(vg, box.size.x / 2, strip + (box.size.y - strip) / 2, s, size, COLOR_REC, NVG_ALIGN_CENTER);
+		text(vg, box.size.x / 2, y, s, size, COLOR_REC, NVG_ALIGN_CENTER);
 	}
 
 	/** MetaModule only: PLAY, RECORD, PAUSE or STOP across the screen for a moment when it changes. The
@@ -1121,7 +1195,8 @@ struct Screen : TransparentWidget {
 				stateChanged = now;
 			shownState = state;
 		}
-		if (now - stateChanged < 1.0)
+		// Leave the count-in alone. On the MetaModule, even blank text here would replace its numbers.
+		if (!state.empty() && now - stateChanged < 1.0)
 			text(vg, box.size.x / 2, strip + (box.size.y - strip) / 2, state, 100.f, color, NVG_ALIGN_CENTER);
 	}
 
@@ -1343,6 +1418,12 @@ struct ShorthandWidget : ModuleWidget {
 			{"1 (quarter notes)", "2 (eighth notes)", "4 (sixteenth notes)", "24 PPQN", "48 PPQN"},
 			[=]() { return std::find(rates.begin(), rates.end(), module->pulsesPerBeat) - rates.begin(); },
 			[=](size_t k) { module->setPulsesPerBeat(rates[k]); }));
+		menu->addChild(createIndexSubmenuItem("Count-in length", {"1 measure", "2 measures"},
+			[=]() { return module->countInBars - 1; },
+			[=](size_t k) { module->countInBars = k + 1; }));
+		menu->addChild(createIndexSubmenuItem("Snap start of recording to", SNAP_NAMES,
+			[=]() { return snapIndex(module->recSnap); },
+			[=](size_t k) { module->recSnap = SNAPS[k]; }));
 #ifndef METAMODULE
 		menu->addChild(new MenuSeparator);
 		menu->addChild(createMenuLabel("Space: play or pause. S: stop. R: record."));

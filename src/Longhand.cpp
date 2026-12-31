@@ -12,7 +12,6 @@ static const int POINTS_PER_BEAT = 192;
 static const int MAX_BEATS = 256;  // 64 bars of 4/4
 static const int MAX_POINTS = MAX_BEATS * POINTS_PER_BEAT;
 static const int BEATS_PER_BAR = 4;
-static const int COUNT_IN_BEATS = 2 * BEATS_PER_BAR;
 /** Trigger inputs the user can add above the screen, shared by all the lanes. */
 static const int MAX_TRIGGERS = 16;
 /** Places each of them can step through. */
@@ -34,6 +33,26 @@ static const NVGcolor LANE_COLORS[NUM_LANES] = {
 };
 static const NVGcolor COLOR_PLAY = nvgRGB(0x3d, 0xdc, 0x84);
 static const NVGcolor COLOR_REC = nvgRGB(0xff, 0x3b, 0x30);
+
+
+/** What the snapping menus offer, in beats. */
+static const std::vector<float> SNAPS = {0.25f, 0.5f, 1.f, 2.f, 4.f, 0.f};
+static const std::vector<std::string> SNAP_NAMES = {"1/16 note", "1/8 note", "1/4 note", "1/2 note", "Whole note", "No snapping"};
+
+static int snapIndex(float snap) {
+	return std::find(SNAPS.begin(), SNAPS.end(), snap) - SNAPS.begin();
+}
+
+/** A saved setting, or no snapping if it isn't one of the choices. */
+static float snapFromJson(json_t* j) {
+	int k = snapIndex(json_number_value(j));
+	return k < (int) SNAPS.size() ? SNAPS[k] : 0.f;
+}
+
+/** The first line of the grid at or after a beat. */
+static double nextSnap(double beats, float snap) {
+	return snap > 0.f ? std::ceil(beats / snap - 1e-9) * snap : beats;
+}
 
 
 /** Rack's clamp() has no double version. */
@@ -83,9 +102,10 @@ struct Longhand : Module {
 		REC_PARAM,
 		RECORD_KNOB_PARAM,
 		COUNT_IN_PARAM,
-		REC_LENGTH_PARAM,
-		REC_UNIT_PARAM,
-		LOOP_REC_PARAM,
+		// Not on the panel any more. They keep their places so that saved patches still load.
+		OLD_REC_LENGTH_PARAM,
+		OLD_REC_UNIT_PARAM,
+		REC_MODE_PARAM,
 		ZOOM_TIME_PARAM,
 		ZOOM_VOLTS_PARAM,
 		SCROLL_PARAM,
@@ -175,9 +195,20 @@ struct Longhand : Module {
 	int selected = 0;
 	bool expanded = false;
 	bool running = true;
-	bool countIn = true;
-	bool recInBars = true;
-	bool loopRec = false;
+	/** When it isn't running: stopped, with the outputs at 0 V, or only paused. */
+	bool stopped = false;
+	bool countIn = false;
+	/** How long the count-in is, 1 or 2. */
+	int countInBars = 1;
+	/** Recording goes on until REC is pressed. Past the end of the lane, it makes the lane longer. */
+	/** What REC MODE is set to: once round the lane, round and round, or on past its end. */
+	enum RecMode { MODE_ONCE, MODE_LOOP, MODE_OPEN };
+	int recMode() {
+		return (int) std::round(params[REC_MODE_PARAM].getValue());
+	}
+	/** Grids that the start of a recording and trigger markers snap to, in beats, or 0. */
+	float recSnap = 0.f;
+	float markerSnap = 0.f;
 	/** A click on the screen asks for a lane to play from `seekBeats`. -1 when there is none. */
 	std::atomic<int> seekLane{-1};
 	double seekBeats = 0.0;
@@ -204,18 +235,32 @@ struct Longhand : Module {
 		float exactKnob = 0.f;
 	};
 	Take beforeTake;
+	/** Which recording last wrote each point of the lane being recorded, so that the screen can show the
+	new part differently. */
+	std::vector<uint32_t> marks;
+	std::atomic<uint32_t> markNow{0};
+	int markStart = -1;  // the first point this recording wrote
 	/** Set when a recording starts. The panel then adds it to Rack's undo history. */
 	std::atomic<bool> takeStarted{false};
 
 	RecordState recState = REC_OFF;
 	int recLane = 0;
 	double recStart = 0.0;    // master beat where recording begins
-	double recPos = 0.0;      // beats into the lane
-	double recBeats = 0.0;    // fixed length, or 0 for open-ended
+	bool counting = false;    // whether there is a count-in before it
+	int countBeats = BEATS_PER_BAR;  // and how long it is
+	double countFrom = 0.0;    // master beat where the count starts
+	double recPos = 0.0;      // beats recorded
+	double recBeats = 0.0;    // beats to record: once round, or 0 until REC is pressed
+	int64_t recPointsLeft = 0;
+	bool recFirst = false;    // the first point is still to be written
 	int recIndex = 0;         // last point written
-	/** Recording into the lane from partway through, instead of from its start. The lane keeps playing
-	round at its own length, and the recording goes in under the cursor. */
-	bool recPunch = false;
+	/** Open recording: at its end, the lane grows instead of going round. Not when playing backward, since
+	that runs off the start. */
+	bool recGrow = false;
+	bool recReturning = false;  // back and forth, on the way back
+	double recBase = 0.0;       // the length it had
+	double recEnd = 0.0;        // how far past that the recording has got, in beats
+	int recTop = -1;            // and the last point written there
 	double recDistance = 0.0; // beats travelled at the last point written
 	/** Master beats between which a lane's cursor is paused, for the count-in. */
 	int holdLane = 0;
@@ -258,12 +303,6 @@ struct Longhand : Module {
 				v *= BEATS_PER_BAR;
 			if (v > 0.f)
 				setValue(std::log2(v));
-		}
-	};
-	struct RecLengthQuantity : ParamQuantity {
-		std::string getDisplayValueString() override {
-			Longhand* m = static_cast<Longhand*>(module);
-			return m ? m->recLengthText() : "";
 		}
 	};
 
@@ -314,6 +353,7 @@ struct Longhand : Module {
 			configInput(LANE_RESET_INPUT + i, lane + "reset trigger");
 			configOutput(LANE_OUTPUT + i, string::f("Lane %d", i + 1));
 		}
+		marks.assign(MAX_POINTS, 0);
 		for (int n = 0; n < MAX_TRIGGERS; n++)
 			configInput<TriggerInfo>(TRIGGER_INPUT + n);
 		configParam(BPM_PARAM, 30.f, 300.f, 120.f, "Tempo without a clock", " BPM")->randomizeEnabled = false;
@@ -321,12 +361,11 @@ struct Longhand : Module {
 		configButton(STOP_PARAM, "Stop (S). Press again to go back to the start");
 		configButton(REC_PARAM, "Record the selected lane (R)");
 		configParam(RECORD_KNOB_PARAM, 0.f, 1.f, 0.5f, "Record knob", "%", 0.f, 100.f)->randomizeEnabled = false;
-		configButton(COUNT_IN_PARAM, "Two-bar count-in");
-		configParam<RecLengthQuantity>(REC_LENGTH_PARAM, 0.f, 64.f, 4.f, "Record length");
-		getParamQuantity(REC_LENGTH_PARAM)->snapEnabled = true;
-		getParamQuantity(REC_LENGTH_PARAM)->randomizeEnabled = false;
-		configButton(REC_UNIT_PARAM, "Record length in beats or bars");
-		configButton(LOOP_REC_PARAM, "Keep recording round the loop");
+		configButton(COUNT_IN_PARAM, "Count-in before recording");
+		configParam(OLD_REC_LENGTH_PARAM, 0.f, 64.f, 4.f, "Unused")->randomizeEnabled = false;
+		configParam(OLD_REC_UNIT_PARAM, 0.f, 1.f, 0.f, "Unused")->randomizeEnabled = false;
+		configSwitch(REC_MODE_PARAM, MODE_ONCE, MODE_OPEN, MODE_ONCE, "Record mode",
+			{"Once round the lane", "Loop: round and round until REC", "Open: past the end, the lane gets longer"})->randomizeEnabled = false;
 		configParam(ZOOM_TIME_PARAM, 0.f, 1.f, 0.f, "Zoom in on time", "x", 1024.f)->randomizeEnabled = false;
 		configParam(ZOOM_VOLTS_PARAM, 0.f, 1.f, 0.f, "Zoom in on voltage", "x", 32.f)->randomizeEnabled = false;
 		configParam(SCROLL_PARAM, 0.f, 1.f, 0.f, "Scroll through time", "%", 0.f, 100.f)->randomizeEnabled = false;
@@ -350,9 +389,10 @@ struct Longhand : Module {
 		selected = 0;
 		expanded = false;
 		running = true;
-		countIn = true;
-		recInBars = true;
-		loopRec = false;
+		stopped = false;
+		countIn = false;
+		countInBars = 1;
+		recSnap = markerSnap = 0.f;
 		viewCenter = 0.5f;
 		pulsesPerBeat = 1;
 		recState = REC_OFF;
@@ -396,20 +436,11 @@ struct Longhand : Module {
 		return string::f("x%.2f", std::pow(2.f, octaves));
 	}
 
-	std::string recLengthText() {
-		int n = (int) std::round(params[REC_LENGTH_PARAM].getValue());
-		if (n == 0)
-			return "Open";
-		return string::f("%d %s", n, recInBars ? (n == 1 ? "bar" : "bars") : (n == 1 ? "beat" : "beats"));
-	}
-
 	bool recordingOpen(int i) {
-		return recState == REC_ON && recLane == i && recBeats == 0.0 && !recPunch;
+		return recState == REC_ON && recLane == i && recGrow;
 	}
 
 	double lengthOf(int i) {
-		if (recordingOpen(i))
-			return MAX_BEATS;
 		float knob = params[LENGTH_PARAM + i].getValue();
 		if (lanes[i].exactBeats > 0.0 && knob == lanes[i].exactKnob)
 			return lanes[i].exactBeats;
@@ -502,6 +533,11 @@ struct Longhand : Module {
 		if (length == old)
 			return;
 		lane.length = length;
+		if (recState == REC_ON && recLane == i && recBeats > 0.0) {
+			// Still once round, at the new length.
+			recBeats *= length / old;
+			recPointsLeft = std::max((int64_t) std::ceil((recBeats - recPos) * POINTS_PER_BEAT - 1e-6), (int64_t) 0);
+		}
 		double travelled = travelledBeats(i);
 		// A lane waiting at its start stays there, which is the end of the drawing when backward.
 		if (old <= 0.0 || travelled == 0.0)
@@ -579,6 +615,16 @@ struct Longhand : Module {
 		return best;
 	}
 
+	/** Moves a place in a lane to the nearest line of the markers' grid. */
+	double snapMarker(int lane, double beats) {
+		if (markerSnap <= 0.f)
+			return beats;
+		double k = std::round(beats / markerSnap);
+		// The end of the lane is its start again, so stay before it.
+		double last = std::ceil(lengthOf(lane) / markerSnap - 1e-9) - 1.0;
+		return clampBeats(k, 0.0, last) * markerSnap;
+	}
+
 	/** Adds a trigger input and returns its number, or -1 if they are all in use. */
 	int addTrigger(int lane, double beats) {
 		int slot = -1;
@@ -638,7 +684,7 @@ struct Longhand : Module {
 		for (int n = 0; n < MAX_TRIGGERS; n++) {
 			bool fired = triggerIn[n].process(inputs[TRIGGER_INPUT + n].getVoltage(), 0.1f, 1.f);
 			const Trigger& t = triggers[n];
-			if (!fired || !t.active || (recState == REC_ON && recLane == t.lane))
+			if (!fired || !running || !t.active || (recState == REC_ON && recLane == t.lane))
 				continue;
 			// Markers past the end of a shortened lane are skipped until the lane reaches them again.
 			for (int tries = 0; tries < t.count; tries++) {
@@ -659,13 +705,11 @@ struct Longhand : Module {
 		awaitPulse = wasClocked && !(pulseSeen && sincePulse < RESET_GRACE_SECONDS);
 		for (int i = 0; i < NUM_LANES; i++)
 			restartLane(i);
-		recStart = holdFrom = holdUntil = 0.0;
+		recStart = holdFrom = holdUntil = countFrom = 0.0;
 		if (recState == REC_COUNT_IN)
-			recStart = holdUntil = countIn ? COUNT_IN_BEATS : 0.0;
-		else if (recState == REC_ON) {
-			recPos = 0.0;
-			recIndex = 0;
-		}
+			recStart = holdUntil = counting ? countBeats : 0.0;
+		else if (recState == REC_ON)
+			startPass(0.0);
 		lastClickBeat = -1;
 	}
 
@@ -730,7 +774,12 @@ struct Longhand : Module {
 	// ---- Recording ------------------------------------------------------------------------------
 
 	bool held(int i) {
-		return holdLane == i && master >= holdFrom - 1e-9 && master < holdUntil - 1e-9;
+		if (holdLane != i)
+			return false;
+		// A lane that isn't synced mustn't set off before the pulse that recording starts on.
+		if (recState == REC_COUNT_IN && awaitPulse)
+			return true;
+		return master >= holdFrom - 1e-9 && master < holdUntil - 1e-9;
 	}
 
 	/** Keeps a paused synced lane where it is while the master beat moves on. */
@@ -761,17 +810,37 @@ struct Longhand : Module {
 			running = true;
 			holdForPulse();
 		}
-		double beat = std::ceil(master - 1e-9);
-		if (countIn)
-			recStart = beat + COUNT_IN_BEATS;
-		else
-			recStart = awaitPulse ? (double) pulse / pulsesPerBeat : master;
-		// The cursor waits where it is. A synced lane that is playing runs on to the beat first, where the
-		// count starts, so that it is still in time afterwards.
+		Lane& lane = lanes[recLane];
+		double now = awaitPulse ? (double) pulse / pulsesPerBeat : master;
+		counting = countIn;
+		countBeats = countInBars * BEATS_PER_BAR;
 		holdLane = recLane;
-		holdFrom = playing && countIn && lanes[recLane].sync ? beat : master;
+		// The cursor waits through the count, which is whole bars, so that it is still in time afterwards.
+		if (counting && recSnap > 0.f) {
+			// It plays on to the next line of the grid, and the count starts there.
+			countFrom = nextSnap(now, recSnap);
+			recStart = countFrom + countBeats;
+			holdFrom = countFrom;
+		}
+		else if (counting) {
+			// The count starts at once, from the nearest beat. From a standstill, that is wherever it stands.
+			double beat = playing ? std::round(now) : now;
+			countFrom = master;
+			recStart = beat + countBeats;
+			if (playing && lane.sync && beat < master)
+				lane.origin += master - beat;
+			holdFrom = playing && lane.sync ? std::max(beat, master) : master;
+		}
+		else {
+			recStart = nextSnap(now, recSnap);
+			holdFrom = recSnap > 0.f ? recStart : master;
+		}
 		holdUntil = recStart;
+		// Joining the count partway through a beat, leave out that beat's click. It would be off the beat.
 		lastClickBeat = -1;
+		double left = std::ceil(recStart - master - 1e-9);
+		if (counting && !awaitPulse && left - (recStart - master) > 0.1)
+			lastClickBeat = countBeats - (int64_t) left;
 		recState = REC_COUNT_IN;
 	}
 
@@ -830,42 +899,89 @@ struct Longhand : Module {
 		lane.remeasure();
 	}
 
+	/** Sets out to record under the cursor, starting after d beats travelled. */
+	void startPass(double d) {
+		const Lane& lane = lanes[recLane];
+		bool open = recMode() == MODE_OPEN;
+		recBeats = open ? 0.0 : lane.length;
+		if (!open && lane.direction == BACK_AND_FORTH) {
+			// From partway along: to the end it is heading for, then the whole way back.
+			double toEnd = lane.length - std::fmod(foldPosition(d, 2.0 * lane.length, FORWARD), lane.length);
+			if (toEnd > 1e-6 && toEnd < lane.length - 1e-6)
+				recBeats += toEnd;
+		}
+		recPos = 0.0;
+		recPointsLeft = (int64_t) std::ceil(recBeats * POINTS_PER_BEAT - 1e-6);
+		recDistance = d;
+		recFirst = true;
+		recIndex = -1;
+		recReturning = lane.direction == BACK_AND_FORTH && d > lane.length + 1e-6;
+	}
+
 	void beginRecording() {
 		if (!takeStarted) {
 			saveTake(recLane, beforeTake);
 			takeStarted = true;
 		}
-		int n = (int) std::round(params[REC_LENGTH_PARAM].getValue());
-		recBeats = n * (recInBars ? BEATS_PER_BAR : 1);
-		const Lane& lane = lanes[recLane];
-		recDistance = lane.sync ? (recStart - lane.origin) * std::exp2((double) speedOctaves(recLane)) : lane.travelled;
-		recPunch = std::fabs(recDistance) > 0.5 / POINTS_PER_BEAT;
-		if (recPunch) {
-			recPos = 0.0;
-			recIndex = -1;
-			recValue = recLast = params[RECORD_KNOB_PARAM].getValue();
-			recState = REC_ON;
-			return;
-		}
-		if (recBeats > 0.0)
-			setLength(recLane, recBeats);
-		recPos = 0.0;
-		recIndex = 0;
+		Lane& lane = lanes[recLane];
+		double speed = std::exp2((double) speedOctaves(recLane));
+		recDistance = lane.sync ? (recStart - lane.origin) * speed : lane.travelled;
 		recValue = recLast = params[RECORD_KNOB_PARAM].getValue();
-		lanes[recLane].points[0] = heightToVolts(recLane, recValue);
+		markNow++;
+		markStart = -1;
+		recGrow = recMode() == MODE_OPEN && lane.direction != BACKWARD;
+		recBase = lane.length;
+		recEnd = 0.0;
+		recTop = -1;
+		if (recGrow) {
+			// Count from the lane's start, leaving out the times it has gone round.
+			double span = lane.direction == BACK_AND_FORTH ? 2.0 * lane.length : lane.length;
+			moveBack(std::min(span * std::floor((recDistance + 1e-6) / span), recDistance));
+		}
+		startPass(recDistance);
 		recState = REC_ON;
 	}
 
-	/** Writes the record knob from the last point written up to `beats`. */
-	void writeUpTo(double beats) {
-		std::vector<float>& points = lanes[recLane].points;
-		int end = std::min((int) (beats * POINTS_PER_BEAT), MAX_POINTS - 1);
-		if (end <= recIndex)
+	/** Takes whole trips off the distance the recording lane has travelled. */
+	void moveBack(double beats) {
+		Lane& lane = lanes[recLane];
+		lane.travelled -= beats;
+		lane.origin += beats / std::exp2((double) speedOctaves(recLane));
+		recDistance -= beats;
+	}
+
+	/** Open recording: makes the lane longer as the cursor reaches its end. */
+	void growLane() {
+		int i = recLane;
+		Lane& lane = lanes[i];
+		if (lengthOf(i) != lane.length) {
+			// The LENGTH knob was turned. Grow from there instead.
+			followLength(i, lengthOf(i));
+			recBase = lane.length;
+			recEnd = 0.0;
+			recTop = -1;
+			recReturning = lane.direction == BACK_AND_FORTH && travelledBeats(i) > lane.length;
 			return;
-		for (int k = recIndex + 1; k <= end; k++)
-			points[k] = heightToVolts(recLane, crossfade(recLast, recValue, float(k - recIndex) / (end - recIndex)));
-		recIndex = end;
-		recLast = recValue;
+		}
+		double beats = travelledBeats(i);
+		if (recReturning) {
+			if (beats < 2.0 * lane.length)
+				return;
+			moveBack(2.0 * lane.length);
+			beats -= 2.0 * lane.length;
+			recReturning = false;
+		}
+		if (beats > recBase)
+			recEnd = std::max(recEnd, std::min(beats, (double) MAX_BEATS));
+		if (beats < lane.length - 1e-9)
+			return;
+		if (beats >= MAX_BEATS - 1e-9) {
+			recEnd = MAX_BEATS;
+			finishRecording();
+			return;
+		}
+		setLength(i, std::floor(beats + 1e-6) + 1.0);
+		lane.length = lengthOf(i);
 	}
 
 	/** Records under the cursor as it travels. step is how far it has just moved. */
@@ -875,88 +991,87 @@ struct Longhand : Module {
 		if (std::fabs(recDistance - (travelled - step)) > 1e-6) {
 			// A reset, or a new length, moved the cursor.
 			recDistance = travelled - step;
+			recFirst = true;
 			recIndex = -1;
 		}
 		int64_t from = (int64_t) std::floor(recDistance * POINTS_PER_BEAT + 1e-6);
+		if (recFirst)
+			from = (int64_t) std::ceil(recDistance * POINTS_PER_BEAT - 1e-6) - 1;
 		int64_t to = (int64_t) std::floor(travelled * POINTS_PER_BEAT + 1e-6);
 		int count = clamp((int) std::ceil(lane.length * POINTS_PER_BEAT - 1e-6), 1, MAX_POINTS);
-		for (int64_t n = from + 1; n <= to; n++) {
+		bool endless = recMode() != MODE_ONCE || recBeats == 0.0;
+		for (int64_t n = from + 1; n <= to && (endless || recPointsLeft > 0); n++) {
 			double p = foldPosition((double) n / POINTS_PER_BEAT, lane.length, lane.direction);
 			int k = std::max((int) std::floor(p * POINTS_PER_BEAT + 1e-6), 0);
 			if (k >= count)
 				k = lane.direction == BACK_AND_FORTH ? count - 1 : 0;
 			float volts = heightToVolts(recLane, crossfade(recLast, recValue, float(n - from) / (to - from)));
 			lane.points[k] = volts;
+			marks[k] = markNow;
+			if (markStart < 0)
+				markStart = k;
 			// Going round the end, a length that isn't a whole number of points could miss one.
-			if (recIndex >= 0 && std::abs(k - recIndex) > 1)
+			if (recIndex >= 0 && std::abs(k - recIndex) > 1) {
 				lane.points[0] = lane.points[count - 1] = volts;
+				marks[0] = marks[count - 1] = markNow;
+			}
 			recIndex = k;
+			if (recGrow && k >= recBase * POINTS_PER_BEAT)
+				recTop = std::max(recTop, k);
+			recPointsLeft--;
+			recFirst = false;
 		}
 		if (to > from)
 			recLast = recValue;
 		recDistance = travelled;
 		recPos += step;
-		if (recBeats > 0.0 && !loopRec && recPos >= recBeats - 1e-9)
+		if (!endless && recPos >= recBeats - 1e-9)
 			finishRecording();
 	}
 
 	void finishRecording() {
 		Lane& lane = lanes[recLane];
 		recState = REC_OFF;
-		if (recPunch) {
-			// The lane was playing all along, so it just carries on.
-			lane.remeasure();
-			return;
-		}
-		if (recBeats == 0.0) {
-			double beats = clampBeats(lane.sync ? std::max(1.0, std::round(recPos)) : recPos, 1.0 / 16, (double) MAX_BEATS);
+		// The lane was playing all along, so it just carries on.
+		if (recGrow) {
+			// It never gets shorter. A synced lane is whole beats long, to stay on the beat.
+			double end = std::max(recBase, lane.sync ? std::round(recEnd) : recEnd);
+			int count = std::min((int) std::ceil(end * POINTS_PER_BEAT - 1e-6), MAX_POINTS);
 			// Rounding up to the beat leaves a gap: hold the last value.
-			int end = std::min((int) std::ceil(beats * POINTS_PER_BEAT), MAX_POINTS);
-			for (int k = recIndex + 1; k < end; k++)
-				lane.points[k] = heightToVolts(recLane, recValue);
-			setLength(recLane, beats);
+			if (recTop >= 0)
+				for (int k = recTop + 1; k < count; k++)
+					lane.points[k] = lane.points[recTop];
+			if (lengthOf(recLane) != end)
+				setLength(recLane, end);
+			lane.length = lengthOf(recLane);
 		}
-		// Carry on playing from where the recording stopped, in the lane's own direction.
-		double length = lengthOf(recLane);
-		lane.length = length;
-		lane.travelled = recPos;
-		if (lane.direction == BACKWARD)
-			lane.travelled = recPos < length ? length - recPos : recPos - length;
-		lane.origin = master - lane.travelled / std::exp2((double) speedOctaves(recLane));
 		lane.remeasure();
 	}
 
-	void processRecording(float dt, double masterDelta) {
+	void processRecording(float dt) {
 		if (recState == REC_COUNT_IN && running && !awaitPulse && master >= recStart - 1e-9) {
 			beginRecording();
-			masterDelta = master - recStart;
 		}
 		if (recState != REC_ON)
 			return;
 		// Knob moves arrive in steps from the screen; round them off a little.
 		recValue += (params[RECORD_KNOB_PARAM].getValue() - recValue) * std::min(1.f, dt / 0.008f);
-		if (!running || recPunch)
-			return;
-		double speed = std::exp2((double) speedOctaves(recLane));
-		recPos += speed * (lanes[recLane].sync ? masterDelta : dt * params[BPM_PARAM].getValue() / 60.0);
+	}
 
-		double length = recBeats > 0.0 ? recBeats : (double) MAX_BEATS;
-		if (recPos < length) {
-			writeUpTo(recPos);
-			return;
-		}
-		int last = (int) std::round(length * POINTS_PER_BEAT) - 1;
-		writeUpTo((last + 0.5) / POINTS_PER_BEAT);
-		if (recBeats > 0.0 && loopRec) {
-			recPos = std::fmod(recPos, length);
-			recLast = recValue;
-			lanes[recLane].points[0] = heightToVolts(recLane, recValue);
-			recIndex = 0;
-			writeUpTo(recPos);
-		}
-		else {
-			finishRecording();
-		}
+	/** Whether it can't start until a clock that isn't running does. */
+	bool waitingForClock() {
+		return awaitPulse && !(pulseSeen && sincePulse < 2.5f * pulsePeriod);
+	}
+
+	/** Whether it is still playing on to the line of the grid where the count starts. */
+	bool beforeCount() {
+		return counting && master < countFrom - 1e-9;
+	}
+
+	/** The count to show before recording starts, 1 to 4 and round again. */
+	int countInNumber() {
+		int left = clamp((int) std::ceil(countInLeft() - 1e-9), 1, countBeats);
+		return (countBeats - left) % BEATS_PER_BAR + 1;
 	}
 
 	/** Beats left before recording starts, or 0. */
@@ -966,9 +1081,9 @@ struct Longhand : Module {
 
 	float processClick(float dt) {
 		if (recState == REC_COUNT_IN && running && !awaitPulse) {
-			// Beat number within the count-in, 0 to 7. Before it starts this is negative.
-			int64_t beat = COUNT_IN_BEATS - (int64_t) std::ceil(recStart - master - 1e-9);
-			if (countIn && beat >= 0 && beat < COUNT_IN_BEATS && beat != lastClickBeat) {
+			// Beat number within the count-in, from 0. Before it starts this is negative.
+			int64_t beat = countBeats - (int64_t) std::ceil(recStart - master - 1e-9);
+			if (counting && beat >= 0 && beat < countBeats && beat != lastClickBeat) {
 				lastClickBeat = beat;
 				clickTime = 0.f;
 				clickAccent = beat % BEATS_PER_BAR == 0;
@@ -1013,7 +1128,7 @@ struct Longhand : Module {
 				lane.sync = !lane.sync;
 				lane.octaves = knobOctaves(i);
 			}
-			if (pressed(DIR_PARAM + i) && !(recordingThis && recPunch)) {
+			if (pressed(DIR_PARAM + i) && !recordingThis) {
 				// Turn round on the spot, from wherever the cursor is.
 				followLength(i, lengthOf(i));
 				double p = foldPosition(travelledBeats(i), lane.length, lane.direction);
@@ -1027,6 +1142,7 @@ struct Longhand : Module {
 		if (pressed(PLAY_PARAM) || (keys & KEY_PLAY)) {
 			if (running) {
 				pause();
+				stopped = false;
 			}
 			else {
 				running = true;
@@ -1038,15 +1154,12 @@ struct Longhand : Module {
 				pause();
 			else
 				restartAll();
+			stopped = true;
 		}
 		if (pressed(REC_PARAM) || (keys & KEY_REC))
 			pressRecord();
 		if (pressed(COUNT_IN_PARAM))
 			countIn = !countIn;
-		if (pressed(REC_UNIT_PARAM))
-			recInBars = !recInBars;
-		if (pressed(LOOP_REC_PARAM))
-			loopRec = !loopRec;
 		if (pressed(VIEW_PARAM))
 			expanded = !expanded;
 	}
@@ -1103,7 +1216,7 @@ struct Longhand : Module {
 		double before = master;
 		advanceMaster(dt, inputs[CLOCK_INPUT].isConnected());
 		holdCursor(before);
-		processRecording(dt, master - before);
+		processRecording(dt);
 		processTriggers();
 		outputs[CLICK_OUTPUT].setVoltage(processClick(dt));
 
@@ -1116,28 +1229,28 @@ struct Longhand : Module {
 			if (running && !lane.sync && !held(i))
 				lane.travelled += dt * params[BPM_PARAM].getValue() / 60.0 * std::exp2((double) speedOctaves(i));
 
+			if (recordingThis && recGrow && running) {
+				growLane();
+				recordingThis = recState == REC_ON;
+			}
 			double length = lengthOf(i);
+			followLength(i, length);
+			lane.position = foldPosition(travelledBeats(i), length, lane.direction);
 			float volts;
-			if (recordingThis && !recPunch) {
-				lane.position = recPos;
+			if (recordingThis) {
+				double moved = lane.sync ? master - std::max(before, recStart) : dt * params[BPM_PARAM].getValue() / 60.0;
+				if (running)
+					punchIn(moved * std::exp2((double) speedOctaves(i)));
 				volts = heightToVolts(i, recValue);
 			}
 			else {
-				followLength(i, length);
-				lane.position = foldPosition(travelledBeats(i), length, lane.direction);
-				if (recordingThis) {
-					double moved = lane.sync ? master - std::max(before, recStart) : dt * params[BPM_PARAM].getValue() / 60.0;
-					punchIn(moved * std::exp2((double) speedOctaves(i)));
-					volts = heightToVolts(i, recValue);
-				}
-				else {
-					volts = voltsAt(i, lane.position, length);
-					measurePeak(i, length);
-				}
+				volts = voltsAt(i, lane.position, length);
+				measurePeak(i, length);
 			}
 			lane.gain = amplitudeGain(i);
 			float x = clamp(voltsToExcursion(i, volts) * lane.gain, -1.f, 1.f);
-			outputs[LANE_OUTPUT + i].setVoltage(clamp(excursionToVolts(i, x), -MAX_VOLTS, MAX_VOLTS));
+			bool silent = stopped && !running;
+			outputs[LANE_OUTPUT + i].setVoltage(silent ? 0.f : clamp(excursionToVolts(i, x), -MAX_VOLTS, MAX_VOLTS));
 		}
 	}
 
@@ -1275,9 +1388,11 @@ struct Longhand : Module {
 		json_object_set_new(root, "selected", json_integer(selected));
 		json_object_set_new(root, "expanded", json_boolean(expanded));
 		json_object_set_new(root, "running", json_boolean(running));
+		json_object_set_new(root, "stopped", json_boolean(stopped));
 		json_object_set_new(root, "countIn", json_boolean(countIn));
-		json_object_set_new(root, "recInBars", json_boolean(recInBars));
-		json_object_set_new(root, "loopRec", json_boolean(loopRec));
+		json_object_set_new(root, "countInBars", json_integer(countInBars));
+		json_object_set_new(root, "recSnap", json_real(recSnap));
+		json_object_set_new(root, "markerSnap", json_real(markerSnap));
 		json_object_set_new(root, "pulsesPerBeat", json_integer(pulsesPerBeat));
 		return root;
 	}
@@ -1333,12 +1448,18 @@ struct Longhand : Module {
 			expanded = json_boolean_value(j);
 		if (json_t* j = json_object_get(root, "running"))
 			running = json_boolean_value(j);
+		stopped = json_boolean_value(json_object_get(root, "stopped"));
+		countInBars = json_integer_value(json_object_get(root, "countInBars")) == 2 ? 2 : 1;
+		recSnap = snapFromJson(json_object_get(root, "recSnap"));
+		markerSnap = snapFromJson(json_object_get(root, "markerSnap"));
 		if (json_t* j = json_object_get(root, "countIn"))
 			countIn = json_boolean_value(j);
-		if (json_t* j = json_object_get(root, "recInBars"))
-			recInBars = json_boolean_value(j);
-		if (json_t* j = json_object_get(root, "loopRec"))
-			loopRec = json_boolean_value(j);
+		// REC MODE used to be buttons. Before those, the record length knob turned all the way down meant open.
+		if (json_t* loopJ = json_object_get(root, "loopRec")) {
+			json_t* openJ = json_object_get(root, "openRec");
+			bool open = openJ ? json_boolean_value(openJ) : params[OLD_REC_LENGTH_PARAM].getValue() < 0.5f;
+			params[REC_MODE_PARAM].setValue(open ? MODE_OPEN : json_boolean_value(loopJ) ? MODE_LOOP : MODE_ONCE);
+		}
 		if (json_t* j = json_object_get(root, "pulsesPerBeat"))
 			pulsesPerBeat = clamp((int) json_integer_value(j), 1, 96);
 	}

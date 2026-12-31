@@ -193,6 +193,12 @@ static std::vector<int> triggersOn(Longhand* module, int lane) {
 	return numbers;
 }
 
+static void appendMarkerSnap(Menu* menu, Longhand* module) {
+	menu->addChild(createIndexSubmenuItem("Snap markers and triggers to", SNAP_NAMES,
+		[=]() { return snapIndex(module->markerSnap); },
+		[=](size_t k) { module->markerSnap = SNAPS[k]; }));
+}
+
 /** Removes the trigger inputs and markers of one lane, or of every lane if it is -1. */
 static void clearTriggers(Longhand* module, int lane) {
 	removeTriggers(module, triggersOn(module, lane), lane < 0 ? "clear all triggers" : string::f("clear lane %d triggers", lane + 1));
@@ -251,6 +257,14 @@ struct DrawScreen : OpaqueWidget {
 	std::vector<float> beforeStroke;
 	float lastZoom = -1.f;
 
+	/** How far each lane is scrolled, 0 to 1. They part ways when their cursors do. The SCROLL knob shows the
+	selected lane's, and turning it moves them all. */
+	double scrolls[NUM_LANES] = {};
+	float lastScroll = -1.f;
+	double lastCursor[NUM_LANES] = {-1.0, -1.0, -1.0, -1.0};
+	/** A marker is being dragged, so the view has to stay still. */
+	bool held = false;
+
 	/** The part of a lane on show, as fractions of its length and height. */
 	struct View {
 		double start, width;
@@ -261,16 +275,16 @@ struct DrawScreen : OpaqueWidget {
 		return module && module->expanded;
 	}
 
-	/** Length to show. While recording open-ended, the screen grows to fit: 4 bars, 8, 16... */
+	/** Length to show. While open recording makes a lane longer, the screen doubles to fit. */
 	double shownBeats(int i) {
 		if (!module)
 			return 16.0;
 		if (!module->recordingOpen(i))
 			return module->lengthOf(i);
-		double beats = 16.0;
-		while (beats < module->recPos && beats < MAX_BEATS)
+		double beats = module->recBase;
+		while (beats < module->lanes[i].length)
 			beats *= 2.0;
-		return beats;
+		return std::min(beats, (double) MAX_BEATS);
 	}
 
 	/** The fraction of a lane's length on show for a ZOOM TIME knob position. */
@@ -279,26 +293,42 @@ struct DrawScreen : OpaqueWidget {
 		return std::max(narrowest, std::pow(1024.0, -(double) zoom));
 	}
 
-	/** The ZOOM TIME knob zooms around the selected lane's cursor, which stays where it is on the
-	screen. The mouse wheel zooms around the mouse instead, and sets lastZoom so this leaves it be. */
+	double scrollOf(int i) {
+		float knob = module->params[Longhand::SCROLL_PARAM].getValue();
+		return knob == lastScroll ? scrolls[i] : knob;
+	}
+
+	/** The ZOOM TIME knob zooms around each lane's cursor, which stays where it is on the screen. The mouse
+	wheel zooms around the mouse instead, and sets lastZoom so this leaves it be. After that the view follows
+	any cursor that is moving. One that isn't can be scrolled away from. */
 	void step() override {
 		OpaqueWidget::step();
 		if (!module)
 			return;
 		float zoom = module->params[Longhand::ZOOM_TIME_PARAM].getValue();
-		if (lastZoom >= 0.f && zoom != lastZoom) {
-			int i = module->selected;
-			Param& scroll = module->params[Longhand::SCROLL_PARAM];
-			double before = widthAt(i, lastZoom);
+		for (int i = 0; i < NUM_LANES; i++) {
+			scrolls[i] = scrollOf(i);
 			double cursor = module->lanes[i].position / shownBeats(i);
-			double onScreen = (cursor - scroll.getValue() * (1.0 - before)) / before;
-			// A cursor that is out of sight is brought to the middle.
-			if (onScreen < 0.0 || onScreen > 1.0)
-				onScreen = 0.5;
 			double width = widthAt(i, zoom);
-			if (width < 1.0)
-				scroll.setValue(clampBeats((cursor - onScreen * width) / (1.0 - width), 0.0, 1.0));
+			if (lastZoom >= 0.f && zoom != lastZoom && width < 1.0) {
+				double before = widthAt(i, lastZoom);
+				double onScreen = (cursor - scrolls[i] * (1.0 - before)) / before;
+				// A cursor that is out of sight is brought to the middle.
+				if (onScreen < 0.0 || onScreen > 1.0)
+					onScreen = 0.5;
+				scrolls[i] = clampBeats((cursor - onScreen * width) / (1.0 - width), 0.0, 1.0);
+			}
+			bool moving = lastCursor[i] >= 0.0 && cursor != lastCursor[i];
+			lastCursor[i] = cursor;
+			if (moving && width < 1.0 && !drawing && !held) {
+				// Keep it in the middle half, so that there is always something to see ahead of it.
+				double start = clampBeats(scrolls[i] * (1.0 - width), cursor - 0.75 * width, cursor - 0.25 * width);
+				scrolls[i] = clampBeats(start / (1.0 - width), 0.0, 1.0);
+			}
 		}
+		Param& scroll = module->params[Longhand::SCROLL_PARAM];
+		scroll.setValue(scrolls[module->selected]);
+		lastScroll = scroll.getValue();
 		lastZoom = zoom;
 	}
 
@@ -307,7 +337,7 @@ struct DrawScreen : OpaqueWidget {
 		if (!module)
 			return v;
 		v.width = widthAt(i, module->params[Longhand::ZOOM_TIME_PARAM].getValue());
-		v.start = module->params[Longhand::SCROLL_PARAM].getValue() * (1.0 - v.width);
+		v.start = scrollOf(i) * (1.0 - v.width);
 		v.height = std::pow(32.f, -module->params[Longhand::ZOOM_VOLTS_PARAM].getValue());
 		v.bottom = clamp(module->viewCenter - v.height / 2.f, 0.f, 1.f - v.height);
 		return v;
@@ -637,37 +667,99 @@ struct DrawScreen : OpaqueWidget {
 			drawShape(vg, i, width, gain, 1.f);
 	}
 
+	/** The dots' size and distance apart, for a line 1 wide. */
+	static constexpr float DOT_RADIUS = 0.68f;
+	static constexpr float DOT_SPACING = 2.5f;
+
+	/** A stretch of a lane's shape that is all drawn the same way, and the points it goes through. */
+	std::vector<Vec> stretch;
+	std::vector<int> stretchPoints;
+
+	/** Draws the stretch: a line, or dots for what is being recorded. */
+	void drawStretch(NVGcontext* vg, int i, float width, NVGcolor color, bool dotted) {
+		if (stretch.empty())
+			return;
+		nvgBeginPath(vg);
+		if (!dotted) {
+			nvgMoveTo(vg, stretch[0].x, stretch[0].y);
+			for (size_t n = 1; n < stretch.size(); n++)
+				nvgLineTo(vg, stretch[n].x, stretch[n].y);
+			nvgLineJoin(vg, NVG_ROUND);
+			nvgStrokeColor(vg, color);
+			nvgStrokeWidth(vg, width);
+			nvgStroke(vg);
+			return;
+		}
+		// Count the dots from the end that stays put while the other one grows, or they would crawl along.
+		int start = module->markStart;
+		bool inside = stretchPoints.front() <= start && start <= stretchPoints.back();
+		float total = 0.f, fixed = 0.f;
+		for (size_t n = 1; n < stretch.size(); n++) {
+			total += stretch[n].minus(stretch[n - 1]).norm();
+			if (inside && stretchPoints[n] <= start)
+				fixed = total;
+		}
+		if (!inside && module->lanes[i].direction == Longhand::BACKWARD)
+			fixed = total;
+		// A very busy shape gets fewer dots, to keep drawing quick.
+		float spacing = std::max(DOT_SPACING * width, total / 1000.f);
+		float next = std::fmod(fixed, spacing), done = 0.f;
+		if (stretch.size() == 1)
+			nvgCircle(vg, stretch[0].x, stretch[0].y, DOT_RADIUS * width);
+		for (size_t n = 1; n < stretch.size(); n++) {
+			Vec step = stretch[n].minus(stretch[n - 1]);
+			float length = step.norm();
+			for (; next < done + length; next += spacing) {
+				Vec p = stretch[n - 1].plus(step.mult((next - done) / length));
+				nvgCircle(vg, p.x, p.y, DOT_RADIUS * width);
+			}
+			done += length;
+		}
+		nvgFillColor(vg, color);
+		nvgFill(vg);
+	}
+
+	/** Draws a lane's shape. The part being recorded is dotted until the recording is finished. */
 	void drawShape(NVGcontext* vg, int i, float width, float gain, float alpha) {
 		View v = viewOf(i);
 		Rect r = laneRect(i);
 		int columns = (int) box.size.x;
 		double count = shownBeats(i) * POINTS_PER_BEAT;
 		int total = clamp((int) std::ceil(count - 1e-6), 1, MAX_POINTS);
-		// While recording open-ended, only show what has been recorded.
+		// Past the old end of the lane, only show what has been recorded.
 		if (module && module->recordingOpen(i))
-			total = clamp(module->recIndex + 1, 1, total);
+			total = clamp(std::max((int) std::ceil(module->recBase * POINTS_PER_BEAT - 1e-6), module->recTop + 1), 1, total);
 		double first = v.start * count;
 		double perColumn = v.width * count / columns;
 
-		nvgBeginPath(vg);
-		bool started = false;
-		auto point = [&](float x, float height) {
-			float y = yOf(height, v, r);
-			if (started)
-				nvgLineTo(vg, x, y);
-			else
-				nvgMoveTo(vg, x, y);
-			started = true;
+		NVGcolor color = nvgTransRGBAf(LANE_COLORS[i], alpha);
+		bool recording = isRecording(i);
+		uint32_t mark = module ? module->markNow.load() : 0;
+		auto isNew = [&](int k) {
+			return recording && module->marks[k] == mark;
+		};
+		bool dotted = false;
+		stretch.clear();
+		stretchPoints.clear();
+		auto point = [&](float x, float height, int k) {
+			if (isNew(k) != dotted) {
+				drawStretch(vg, i, width, color, dotted);
+				stretch.clear();
+				stretchPoints.clear();
+				dotted = !dotted;
+			}
+			stretch.push_back(Vec(x, yOf(height, v, r)));
+			stretchPoints.push_back(k);
 		};
 		if (!module) {
 			for (int c = 0; c <= columns; c += 2)
-				point(c, demoHeight(i, float(c) / columns));
+				point(c, demoHeight(i, float(c) / columns), 0);
 		}
 		else if (perColumn <= 1.0) {
 			const std::vector<float>& points = module->lanes[i].points;
 			int end = std::min((int) std::ceil(first + v.width * count) + 1, total - 1);
 			for (int k = std::max((int) first - 1, 0); k <= end; k++)
-				point((k - first) / perColumn, module->voltsToHeight(i, points[k], gain));
+				point((k - first) / perColumn, module->voltsToHeight(i, points[k], gain), k);
 		}
 		else {
 			// Several points per pixel: draw each column's lowest and highest, so no peak is lost.
@@ -677,6 +769,11 @@ struct DrawScreen : OpaqueWidget {
 				int b = std::min((int) (first + (c + 1) * perColumn) + 1, total);
 				if (a >= b)
 					break;
+				// Where the recording meets the old shape, keep to one or the other.
+				int end = a + 1;
+				while (end < b && isNew(end) == isNew(a))
+					end++;
+				b = end;
 				float lo = points[a], hi = points[a];
 				for (int k = a; k < b; k++) {
 					lo = std::min(lo, points[k]);
@@ -685,14 +782,11 @@ struct DrawScreen : OpaqueWidget {
 				lo = module->voltsToHeight(i, lo, gain);
 				hi = module->voltsToHeight(i, hi, gain);
 				bool rising = points[b - 1] >= points[a];
-				point(c, rising ? lo : hi);
-				point(c + 0.5f, rising ? hi : lo);
+				point(c, rising ? lo : hi, a);
+				point(c + 0.5f, rising ? hi : lo, a);
 			}
 		}
-		nvgLineJoin(vg, NVG_ROUND);
-		nvgStrokeColor(vg, nvgTransRGBAf(LANE_COLORS[i], alpha));
-		nvgStrokeWidth(vg, width);
-		nvgStroke(vg);
+		drawStretch(vg, i, width, color, dotted);
 	}
 
 	void drawPlayhead(NVGcontext* vg, int i) {
@@ -736,7 +830,7 @@ struct DrawScreen : OpaqueWidget {
 		text(vg, 5.f, y, string::f("%d", i + 1), isExpanded() ? 15.f : 11.f, LANE_COLORS[i], NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE);
 		if (!module)
 			return;
-		std::string s = upper(beatsText(shownBeats(i))) + "   " + module->speedText(i);
+		std::string s = upper(beatsText(module->lengthOf(i))) + "   " + module->speedText(i);
 		NVGcolor color = nvgRGB(0x9a, 0x9a, 0x9a);
 		if (isRecording(i)) {
 			s = "RECORDING   " + string::f("%d.%d", (int) module->lanes[i].position / BEATS_PER_BAR + 1, (int) module->lanes[i].position % BEATS_PER_BAR + 1);
@@ -767,17 +861,16 @@ struct DrawScreen : OpaqueWidget {
 			return;
 		std::string s;
 		float size = 90.f;
-		int left = (int) std::ceil(module->countInLeft() - 1e-9);
-		if (module->awaitPulse) {
+		if (module->waitingForClock()) {
 			s = "WAITING FOR CLOCK";
 			size = 30.f;
 		}
-		else if (!module->countIn || left > COUNT_IN_BEATS || left < 1) {
+		else if (!module->counting || module->beforeCount()) {
 			s = "READY";
 			size = 30.f;
 		}
 		else {
-			s = string::f("%d", (COUNT_IN_BEATS - left) % BEATS_PER_BAR + 1);
+			s = std::to_string(module->countInNumber());
 		}
 		Rect r = laneRect(module->recLane);
 		float y = isExpanded() ? box.size.y / 2 : r.getCenter().y;
@@ -907,12 +1000,13 @@ struct TriggerBar : OpaqueWidget {
 		}
 		Marker near = e.pos.y >= jackHeight ? screen->markerNear(e.pos.x, REACH) : Marker();
 		if (e.button == GLFW_MOUSE_BUTTON_RIGHT) {
-			openMenu(near, module->selected, screen->beatsAt(module->selected, e.pos.x));
+			openMenu(near, module->selected, module->snapMarker(module->selected, screen->beatsAt(module->selected, e.pos.x)));
 			e.consume(this);
 		}
 		else if (e.button == GLFW_MOUSE_BUTTON_LEFT) {
 			beforeDrag = module->triggers;
 			dragged = near;
+			screen->held = near.found();
 			moved = false;
 			if (near.found())
 				dragX = screen->markerX(near.trigger, near.index);
@@ -952,6 +1046,7 @@ struct TriggerBar : OpaqueWidget {
 			}, full));
 		}
 		menu->addChild(new MenuSeparator);
+		appendMarkerSnap(menu, module);
 		menu->addChild(createSubmenuItem("Clear triggers and markers", "", [=](Menu* menu) {
 			auto count = [=](int lane) {
 				int n = triggersOn(module, lane).size();
@@ -970,11 +1065,15 @@ struct TriggerBar : OpaqueWidget {
 			return;
 		dragX += e.mouseDelta.x / getAbsoluteZoom();
 		Longhand::Trigger& t = module->triggers[dragged.trigger];
-		t.beats[dragged.index] = screen->beatsAt(t.lane, dragX);
+		double beats = module->snapMarker(t.lane, screen->beatsAt(t.lane, dragX));
+		if (beats == t.beats[dragged.index])
+			return;
+		t.beats[dragged.index] = beats;
 		moved = true;
 	}
 
 	void onDragEnd(const DragEndEvent& e) override {
+		screen->held = false;
 		if (screen->module && dragged.found() && moved)
 			APP->history->push(triggersAction(screen->module, "move trigger marker", beforeDrag));
 		dragged = Marker();
@@ -1057,7 +1156,7 @@ struct DrawScrollBar : OpaqueWidget {
 
 /** A flat button showing a word or a symbol, filled with a colour while its setting is on. */
 struct FaceButton : app::Switch {
-	enum Icon { NONE, NOTE, RIGHT, LEFT, BOTH, PLAY, PAUSE, STOP, RECORD, LOOP };
+	enum Icon { NONE, NOTE, RIGHT, LEFT, BOTH, PLAY, PAUSE, STOP, RECORD };
 	struct Face {
 		std::string text;
 		Icon icon;
@@ -1135,12 +1234,6 @@ struct FaceButton : app::Switch {
 				nvgCircle(vg, x, y, 4.5f);
 				nvgFill(vg);
 				break;
-			case LOOP:
-				nvgBeginPath(vg);
-				nvgArc(vg, x, y, 4.5f, -0.2f * M_PI, 1.45f * M_PI, NVG_CW);
-				nvgStroke(vg);
-				arrowHead(vg, x, y - 4.5f, 1.f);
-				break;
 			default:
 				DrawScreen::text(vg, x, y + 0.5f, f.text, LABEL_SIZE, ink, NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE);
 		}
@@ -1148,18 +1241,7 @@ struct FaceButton : app::Switch {
 };
 
 
-/** The record length in words, beside its knob. */
-struct RecLengthReadout : TransparentWidget {
-	Longhand* module;
-
-	void draw(const DrawArgs& args) override {
-		DrawScreen::text(args.vg, box.size.x / 2, box.size.y / 2, module ? upper(module->recLengthText()) : "4 BARS",
-			12.f, COLOR_BLUE, NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE);
-	}
-};
-
-
-/** Outlines the selected lane's controls in its colour. */
+/** The outline round the selected lane's controls. */
 struct SelectedOutline : TransparentWidget {
 	Longhand* module;
 
@@ -1201,6 +1283,15 @@ struct RecordKnob : RoundLargeBlackKnob {
 	}
 	void onLeave(const LeaveEvent& e) override {
 		withoutHistory([&]() { RoundLargeBlackKnob::onLeave(e); });
+	}
+};
+
+
+/** Points straight at the three labels around it. */
+struct RecModeKnob : SmallKnob {
+	RecModeKnob() {
+		minAngle = -0.5f * M_PI;
+		maxAngle = 0.5f * M_PI;
 	}
 };
 
@@ -1323,7 +1414,7 @@ struct LonghandWidget : ModuleWidget {
 		});
 		label(82.f, labelY, "STOP");
 		button(82.f, y, 10.f, Longhand::STOP_PARAM, [=]() {
-			return Face{"", FaceButton::STOP, module && !module->running, nvgRGB(0xff, 0xff, 0xff)};
+			return Face{"", FaceButton::STOP, module && !module->running && module->stopped, nvgRGB(0xff, 0xff, 0xff)};
 		});
 		label(95.f, labelY, "REC");
 		button(95.f, y, 10.f, Longhand::REC_PARAM, [=]() {
@@ -1333,29 +1424,20 @@ struct LonghandWidget : ModuleWidget {
 			return Face{"", FaceButton::RECORD, on, COLOR_REC};
 		});
 
-		label(114.5f, 110.6f, "RECORD", LABEL_SIZE);
-		label(114.5f, 114.8f, "KNOB", LABEL_SIZE);
-		addParam(createParamCentered<RecordKnob>(mm2px(Vec(130.f, 112.3f)), module, Longhand::RECORD_KNOB_PARAM));
-		label(148.f, labelY, "COUNT-IN");
-		button(148.f, y, 15.f, Longhand::COUNT_IN_PARAM, [=]() {
-			bool on = !module || module->countIn;
-			return Face{on ? "2 BARS" : "OFF", FaceButton::NONE, on, COLOR_BLUE};
+		label(119.f, 110.6f, "RECORD", LABEL_SIZE);
+		label(119.f, 114.8f, "KNOB", LABEL_SIZE);
+		addParam(createParamCentered<RecordKnob>(mm2px(Vec(135.f, 112.3f)), module, Longhand::RECORD_KNOB_PARAM));
+		label(161.f, labelY, "COUNT-IN");
+		button(161.f, y, 15.f, Longhand::COUNT_IN_PARAM, [=]() {
+			bool on = module && module->countIn;
+			return Face{!on ? "OFF" : module->countInBars == 1 ? "1 BAR" : "2 BARS", FaceButton::NONE, on, COLOR_BLUE};
 		});
-		label(168.f, labelY, "REC LENGTH");
-		knob(168.f, y, Longhand::REC_LENGTH_PARAM);
-		RecLengthReadout* readout = new RecLengthReadout;
-		readout->module = module;
-		readout->box.size = mm2px(Vec(24.f, 6.f));
-		readout->box.pos = mm2px(Vec(184.8f, y)).minus(readout->box.size.div(2));
-		addChild(readout);
-		label(205.f, labelY, "BEATS/BARS");
-		button(205.f, y, 13.f, Longhand::REC_UNIT_PARAM, [=]() {
-			return Face{!module || module->recInBars ? "BARS" : "BEATS", FaceButton::NONE, true, COLOR_BLUE};
-		});
-		label(221.5f, labelY, "LOOP REC");
-		button(221.5f, y, 10.f, Longhand::LOOP_REC_PARAM, [=]() {
-			return Face{"", FaceButton::LOOP, module && module->loopRec, COLOR_BLUE};
-		});
+		label(183.f, 110.6f, "RECORD", LABEL_SIZE);
+		label(183.f, 114.8f, "MODE", LABEL_SIZE);
+		label(199.f, y, "ONCE");
+		label(208.5f, labelY, "LOOP");
+		label(218.f, y, "OPEN");
+		addParam(createParamCentered<RecModeKnob>(mm2px(Vec(208.5f, y)), module, Longhand::REC_MODE_PARAM));
 
 		label(244.f, labelY, "ZOOM TIME");
 		knob(244.f, y, Longhand::ZOOM_TIME_PARAM);
@@ -1499,6 +1581,13 @@ struct LonghandWidget : ModuleWidget {
 			{"1 (quarter notes)", "2 (eighth notes)", "4 (sixteenth notes)", "24 PPQN", "48 PPQN"},
 			[=]() { return std::find(rates.begin(), rates.end(), module->pulsesPerBeat) - rates.begin(); },
 			[=](size_t k) { module->setPulsesPerBeat(rates[k]); }));
+		menu->addChild(createIndexSubmenuItem("Count-in length", {"1 measure", "2 measures"},
+			[=]() { return module->countInBars - 1; },
+			[=](size_t k) { module->countInBars = k + 1; }));
+		menu->addChild(createIndexSubmenuItem("Snap start of recording to", SNAP_NAMES,
+			[=]() { return snapIndex(module->recSnap); },
+			[=](size_t k) { module->recSnap = SNAPS[k]; }));
+		appendMarkerSnap(menu, module);
 		menu->addChild(new MenuSeparator);
 		menu->addChild(createMenuLabel("Space: play or pause. S: stop. R: record."));
 		menu->addChild(createMenuLabel("Drag: draw. Click: play from there."));

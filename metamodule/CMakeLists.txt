@@ -27,11 +27,24 @@ target_sources(ComingInSecond PRIVATE
 )
 target_include_directories(ComingInSecond PRIVATE ${SOURCE_DIR}/src)
 
-# The MetaModule has modules the VCV plugin doesn't (VCV Rack refuses a plugin.json that lists a
-# module it can't find), so the MetaModule build uses a copy of plugin.json with them added.
+# The MetaModule and VCV Rack versions don't have all the same modules (VCV Rack refuses a
+# plugin.json that lists a module it can't find), so the MetaModule build uses a copy of plugin.json
+# without the VCV-only modules, and with the MetaModule-only ones added.
+set(VCV_ONLY_MODULES Longhand)
 file(READ ${SOURCE_DIR}/plugin.json PLUGIN_JSON_TEXT)
-string(JSON MODULE_COUNT LENGTH "${PLUGIN_JSON_TEXT}" modules)
-string(JSON MM_PLUGIN_JSON_TEXT SET "${PLUGIN_JSON_TEXT}" modules ${MODULE_COUNT} [=[{
+set(MM_PLUGIN_JSON_TEXT "${PLUGIN_JSON_TEXT}")
+string(JSON MODULE_COUNT LENGTH "${MM_PLUGIN_JSON_TEXT}" modules)
+# Backwards, so removing one doesn't move the ones still to be checked.
+math(EXPR INDEX "${MODULE_COUNT} - 1")
+while(INDEX GREATER_EQUAL 0)
+    string(JSON MODULE_SLUG GET "${MM_PLUGIN_JSON_TEXT}" modules ${INDEX} slug)
+    if(MODULE_SLUG IN_LIST VCV_ONLY_MODULES)
+        string(JSON MM_PLUGIN_JSON_TEXT REMOVE "${MM_PLUGIN_JSON_TEXT}" modules ${INDEX})
+    endif()
+    math(EXPR INDEX "${INDEX} - 1")
+endwhile()
+string(JSON MODULE_COUNT LENGTH "${MM_PLUGIN_JSON_TEXT}" modules)
+string(JSON MM_PLUGIN_JSON_TEXT SET "${MM_PLUGIN_JSON_TEXT}" modules ${MODULE_COUNT} [=[{
   "slug": "EvansHowlKnobs",
   "name": "Evan's Howl Knobs",
   "description": "Evan's Howl for the MetaModule without the button expander: waveform knobs instead of buttons, and no sequencer",

@@ -24,6 +24,7 @@ target_sources(ComingInSecond PRIVATE
     ${SOURCE_DIR}/src/Blooth.cpp
     ${SOURCE_DIR}/src/GoBetween.cpp
     ${SOURCE_DIR}/src/EvansHowl.cpp
+    ${SOURCE_DIR}/src/Shorthand.cpp
 )
 target_include_directories(ComingInSecond PRIVATE ${SOURCE_DIR}/src)
 

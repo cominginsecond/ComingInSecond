@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- 33HP panel: 167.64mm x 128.5mm. Labels, knobs, switches, jacks and the screen are added in code. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="167.64mm" height="128.5mm" viewBox="0 0 167.64 128.5">
+  <rect x="0" y="0" width="167.64" height="128.5" fill="#000000"/>
+  <!-- rule under the title -->
+  <rect x="4" y="9.6" width="159.64" height="0.35" fill="#ffffff"/>
+  <!-- behind OUT and CLICK -->
+  <rect x="151.56" y="91.40" width="11.2" height="10.8" rx="1.6" fill="#2b2b2b" stroke="#ffffff" stroke-width="0.35"/>
+  <rect x="151.56" y="108.60" width="11.2" height="10.8" rx="1.6" fill="#2b2b2b" stroke="#ffffff" stroke-width="0.35"/>
+</svg>

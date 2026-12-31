@@ -31,13 +31,13 @@ for knob in "$RES"/knobs/*.svg; do
 	rsvg-convert -w "$(px "$mm")" -h "$(px "$mm")" "$knob" -o "$OUT/knobs/$name.png"
 done
 
-# Fader tracks, each rendered at its own width x height in mm.
-mkdir -p "$OUT/sliders"
-for track in "$RES"/sliders/*.svg; do
-	name=$(basename "$track" .svg)
+# Fader tracks and switch positions, each rendered at its own width x height in mm.
+mkdir -p "$OUT/sliders" "$OUT/switches"
+for track in "$RES"/sliders/*.svg "$RES"/switches/*.svg; do
+	name=$(basename "$(dirname "$track")")/$(basename "$track" .svg)
 	w=$(sed -n -E 's/.*<svg[^>]* width="([0-9.]+)mm".*/\1/p' "$track" | head -1)
 	h=$(sed -n -E 's/.*<svg[^>]* height="([0-9.]+)mm".*/\1/p' "$track" | head -1)
-	rsvg-convert -w "$(px "$w")" -h "$(px "$h")" "$track" -o "$OUT/sliders/$name.png"
+	rsvg-convert -w "$(px "$w")" -h "$(px "$h")" "$track" -o "$OUT/$name.png"
 done
 
 echo "Assets written to $OUT/"

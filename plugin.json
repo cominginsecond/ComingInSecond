@@ -96,6 +96,16 @@
         "Recording",
         "Quad"
       ]
+    },
+    {
+      "slug": "Shorthand",
+      "name": "Shorthand",
+      "description": "A knob recorder: turn a knob to record an LFO, and play it back free-running or synced to a clock",
+      "manualUrl": "https://github.com/cominginsecond/ComingInSecond#readme",
+      "tags": [
+        "LFO",
+        "Recording"
+      ]
     }
   ]
 }

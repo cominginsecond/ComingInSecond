@@ -16,6 +16,7 @@ extern Model* modelBlooth;
 extern Model* modelGoBetween;
 extern Model* modelEvansHowl;
 extern Model* modelLonghand;
+extern Model* modelShorthand;
 #ifdef METAMODULE
 extern Model* modelEvansHowlKnobs;
 #endif

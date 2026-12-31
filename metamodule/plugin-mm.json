@@ -2,7 +2,7 @@
   "MetaModuleBrandName": "Coming in Second",
   "MetaModulePluginMaintainer": "cominginsecond",
   "MetaModulePluginMaintainerUrl": "https://github.com/cominginsecond/ComingInSecond",
-  "MetaModuleDescription": "Coming in Second modules: QSeq 4, 8 and 16 (sequencers of piano-key quantizers), VibraLFo (a gated, clock-syncable LFO), BLOOTH (a waveshape animator), GOBETWEEN (a ±24 dB gain stage) and Evan's Howl (four chiptune oscillators). Ported from the VCV Rack plugin.",
+  "MetaModuleDescription": "Coming in Second modules: QSeq 4, 8 and 16 (sequencers of piano-key quantizers), VibraLFo (a gated, clock-syncable LFO), BLOOTH (a waveshape animator), GOBETWEEN (a ±24 dB gain stage), Evan's Howl (four chiptune oscillators) and Shorthand (a clockable knob recorder). Ported from the VCV Rack plugin.",
   "MetaModuleIncludedModules": [
     {
       "slug": "QuantizerSequencer4",
@@ -442,6 +442,10 @@
     {
       "slug": "EvansHowlKnobs",
       "name": "Evan's Howl Knobs"
+    },
+    {
+      "slug": "Shorthand",
+      "name": "Shorthand"
     }
   ]
 }

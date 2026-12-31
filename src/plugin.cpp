@@ -18,6 +18,7 @@ void init(Plugin* p) {
 #ifndef METAMODULE
 	p->addModel(modelLonghand);
 #endif
+	p->addModel(modelShorthand);
 #ifdef METAMODULE
 	p->addModel(modelEvansHowlKnobs);
 #endif

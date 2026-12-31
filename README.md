@@ -442,7 +442,12 @@ so far.
 **Snap start of recording to** makes recording wait for the next 1/16, 1/8, 1/4, 1/2 or whole
 note, so it starts in time. With COUNT-IN on, the full count starts there instead.
 
-The menu can also undo your last recording, or bring it back.
+**Standard shapes** gives you a starting point to play as it is, or record over. Pick a sine,
+triangle, saw or square, then how long each cycle lasts, from a 1/16 note to 16 measures. The
+shape replaces what's there, fills the RANGE, and repeats to fill the LENGTH. If the cycles
+don't fit evenly, LENGTH gets longer. SPEED goes back to x1 so the timing is right.
+
+The menu can also undo your last recording or standard shape, or bring it back.
 
 ### In VCV Rack
 
@@ -455,7 +460,7 @@ The transport knob turns to match.
 | **S** | Stop and go back to the start. |
 | **R** | Start recording. Press it again to finish. |
 
-Ctrl+Z undoes a recording too.
+Ctrl+Z undoes a recording or a standard shape too.
 
 ### On the MetaModule
 

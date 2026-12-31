@@ -181,6 +181,16 @@ struct Shorthand : Module {
 	std::atomic<uint32_t> take{1};
 	std::atomic<bool> haveTake{false};
 	std::atomic<bool> takeUndone{false};
+	/** Whether that was a standard shape, which is undone in the same way. */
+	std::atomic<bool> takeIsShape{false};
+	/** A standard shape can also change LENGTH and SPEED. */
+	struct Knobs {
+		float length, speed;
+	};
+	/** Where they go when it is undone, or done again. */
+	Knobs otherKnobs = {0.f, 0.f};
+	bool shapeMovedLength = false;
+	bool shapeMovedSpeed = false;
 
 	// Count-in click.
 	int64_t lastClickBeat = -1;
@@ -686,6 +696,7 @@ struct Shorthand : Module {
 		recState = REC_ON;
 		take++;
 		takeUndone = false;
+		takeIsShape = false;
 		haveTake = true;
 		recValue = recLast = params[RECORD_KNOB_PARAM].getValue();
 		// The sample that reaches recStart has already gone a little past it.
@@ -752,6 +763,11 @@ struct Shorthand : Module {
 		for (int k = 0; k < MAX_POINTS; k++)
 			if (marks[k] == take)
 				std::swap(points[k], replaced[k]);
+		if (takeIsShape) {
+			Knobs now = knobs();
+			setKnobs({shapeMovedLength ? otherKnobs.length : now.length, shapeMovedSpeed ? otherKnobs.speed : now.speed});
+			otherKnobs = now;
+		}
 		takeUndone = !takeUndone;
 		remeasure();
 	}
@@ -762,6 +778,51 @@ struct Shorthand : Module {
 		haveTake = false;
 		take++;
 		std::copy(v.begin(), v.end(), points.begin());
+		remeasure();
+	}
+
+	enum StandardShape { SINE, TRIANGLE, SAW, SQUARE, NUM_STANDARD_SHAPES };
+
+	/** Height of a standard shape at point k of a cycle of n points, 0 to 1. */
+	static float standardHeight(int shape, int k, int n) {
+		float p = (float) k / n;
+		switch (shape) {
+			case SINE: return 0.5f + 0.5f * std::sin(2.f * float(M_PI) * p);
+			case TRIANGLE: return p < 0.25f ? 0.5f + 2.f * p : p < 0.75f ? 1.5f - 2.f * p : 2.f * p - 1.5f;
+			// The last point is the far end of the ramp, so that it covers the whole range.
+			case SAW: return (float) k / (n - 1);
+			default: return p < 0.5f ? 1.f : 0.f;
+		}
+	}
+
+	Knobs knobs() {
+		return {params[LENGTH_PARAM].getValue(), params[SPEED_PARAM].getValue()};
+	}
+
+	void setKnobs(const Knobs& k) {
+		params[LENGTH_PARAM].setValue(k.length);
+		params[SPEED_PARAM].setValue(k.speed);
+	}
+
+	/** Replaces the recording with a standard shape that fills RANGE, one cycle every so many beats.
+	LENGTH grows if the cycles don't fit evenly, and SPEED goes to x1. Undone like a recording. */
+	void setStandardShape(int shape, double cycleBeats) {
+		endRecording();
+		otherKnobs = knobs();
+		double old = knobToBeats(otherKnobs.length);
+		double beats = std::min(std::ceil(old / cycleBeats - 1e-6) * cycleBeats, (double) MAX_BEATS);
+		shapeMovedLength = beats != old;
+		shapeMovedSpeed = otherKnobs.speed != 0.f;
+		setKnobs({shapeMovedLength ? (float) std::log2(beats) : otherKnobs.length, 0.f});
+		replaced = points;
+		take++;
+		std::fill(marks.begin(), marks.end(), take.load());
+		int n = countOf(cycleBeats);
+		for (int k = 0; k < MAX_POINTS; k++)
+			points[k] = k < n ? heightToVolts(standardHeight(shape, k, n)) : points[k - n];
+		takeUndone = false;
+		takeIsShape = true;
+		haveTake = true;
 		remeasure();
 	}
 
@@ -1261,6 +1322,9 @@ using RecordKnob = RoundHugeBlackKnob;
 /** Swaps the whole shape, for Rack's undo history. */
 struct ShapeAction : history::ModuleAction {
 	std::vector<float> before, after;
+	/** A standard shape puts back LENGTH and SPEED too. */
+	bool isShape = false;
+	Shorthand::Knobs knobsBefore, knobsAfter;
 
 	void undo() override {
 		Shorthand* module = dynamic_cast<Shorthand*>(APP->engine->getModule(moduleId));
@@ -1269,19 +1333,27 @@ struct ShapeAction : history::ModuleAction {
 		// Not known until now, since the recording may still have been going.
 		after = module->points;
 		module->setPoints(before);
+		knobsAfter = module->knobs();
+		if (isShape)
+			module->setKnobs(knobsBefore);
 	}
 	void redo() override {
 		Shorthand* module = dynamic_cast<Shorthand*>(APP->engine->getModule(moduleId));
-		if (module && !after.empty())
-			module->setPoints(after);
+		if (!module || after.empty())
+			return;
+		module->setPoints(after);
+		if (isShape)
+			module->setKnobs(knobsAfter);
 	}
 };
 
-static void pushShape(Shorthand* module, std::string name, std::vector<float> before) {
+static void pushShape(Shorthand* module, std::string name, std::vector<float> before, Shorthand::Knobs knobsBefore) {
 	ShapeAction* h = new ShapeAction;
 	h->name = name;
 	h->moduleId = module->id;
 	h->before = std::move(before);
+	h->isShape = module->takeIsShape;
+	h->knobsBefore = knobsBefore;
 	APP->history->push(h);
 }
 #endif
@@ -1398,7 +1470,7 @@ struct ShorthandWidget : ModuleWidget {
 		Shorthand* module = getModule<Shorthand>();
 		if (module && module->haveTake && module->take != seenTake) {
 			seenTake = module->take;
-			pushShape(module, "record LFO", module->beforeTake());
+			pushShape(module, module->takeIsShape ? "standard LFO shape" : "record LFO", module->beforeTake(), module->otherKnobs);
 		}
 	}
 #endif
@@ -1406,10 +1478,26 @@ struct ShorthandWidget : ModuleWidget {
 	void appendContextMenu(Menu* menu) override {
 		Shorthand* module = getModule<Shorthand>();
 		menu->addChild(new MenuSeparator);
-		menu->addChild(createMenuItem(module->takeUndone ? "Redo last recording" : "Undo last recording", "", [=]() {
+		menu->addChild(createSubmenuItem("Standard shapes", "", [=](Menu* menu) {
+			static const std::vector<std::string> shapes = {"Sine", "Triangle", "Saw", "Square"};
+			for (int shape = 0; shape < (int) shapes.size(); shape++)
+				menu->addChild(createSubmenuItem(shapes[shape], "", [=](Menu* menu) {
+					// How long each cycle is, in beats.
+					static const std::vector<std::pair<std::string, double>> timings = {
+						{"1/16 note", 0.25}, {"1/8 note", 0.5}, {"1/4 note", 1}, {"1/2 note", 2}, {"Whole note", 4},
+						{"2 measures", 8}, {"4 measures", 16}, {"8 measures", 32}, {"16 measures", 64},
+					};
+					for (const auto& timing : timings) {
+						double beats = timing.second;
+						menu->addChild(createMenuItem(timing.first, "", [=]() { module->setStandardShape(shape, beats); }));
+					}
+				}));
+		}));
+		std::string last = module->takeIsShape ? "standard shape" : "last recording";
+		menu->addChild(createMenuItem((module->takeUndone ? "Redo " : "Undo ") + last, "", [=]() {
 #ifndef METAMODULE
 			module->endRecording();
-			pushShape(module, module->takeUndone ? "redo recording" : "undo recording", module->points);
+			pushShape(module, std::string(module->takeUndone ? "redo " : "undo ") + (module->takeIsShape ? "standard shape" : "recording"), module->points, module->knobs());
 #endif
 			module->toggleTake();
 		}, !module->haveTake));

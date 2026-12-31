@@ -283,7 +283,7 @@ length and direction. Longhand is for VCV Rack only.
 Drag on a lane to draw. Click without dragging to play from that spot, which is handy for
 hearing part of what you just drew. **CLEAR** on each lane wipes it back to 0 V.
 
-Drawing, clearing, recording and trigger changes can be undone with Ctrl+Z.
+Drawing, clearing, recording, standard shapes and trigger changes can be undone with Ctrl+Z.
 
 ### Each lane
 
@@ -333,12 +333,15 @@ a lane from the beginning, press **STOP** until it goes back to the start, then 
 
 | Control | What it does |
 |---|---|
-| **PLAY** | Plays or pauses all four lanes. |
-| **STOP** | Stops. Press it again to go back to the start. |
-| **REC** | Starts recording the selected lane. Press it again to finish. |
+| **PLAY** (Space) | Plays or pauses all four lanes. |
+| **STOP** (S) | Stops. Press it again to go back to the start. |
+| **REC** (R) | Starts recording the selected lane. Press it again to finish. |
 | **COUNT-IN** | Counts off two bars on the screen before recording starts. The lane waits where it is, then carries on from there. |
 | **REC LENGTH**, **BEATS/BARS** | How long to record, up to 64 beats or bars. Turned all the way down, it records until you press REC again. When you record from the beginning, the lane is set to the length you recorded. |
 | **LOOP REC** | With a set length, keeps recording over itself, round and round, until you press REC again. |
+
+The keys in brackets work while the mouse is over Longhand, including while you're turning the
+RECORD KNOB.
 
 ### Clock
 
@@ -362,6 +365,12 @@ a lane from the beginning, press **STOP** until it goes back to the start, then 
 
 Each lane has a submenu for copying its shape to another lane, clearing it, or saving it
 to a file and loading it back.
+
+**Standard shapes**, in the same submenu, gives you a starting point to draw or record over.
+Pick a sine, triangle, square, up ramp or down ramp, then how long each cycle lasts, from a
+1/16 note to 16 measures. The shape replaces what's in the lane, fills its RANGE, and repeats
+to fill its LENGTH. If the cycles don't fit evenly, the lane gets longer. SPEED goes back to
+x1 so the timing is right.
 
 ## Installing
 

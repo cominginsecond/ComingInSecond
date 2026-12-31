@@ -75,6 +75,60 @@ static void pushRecording(Longhand* module) {
 }
 
 
+/** Undo for a standard shape, which also changes the lane's length and speed. */
+struct StandardShapeAction : history::ModuleAction {
+	Longhand::Take before, after;
+	float speedBefore, speedAfter;
+
+	void apply(const Longhand::Take& take, float speed) {
+		Longhand* module = dynamic_cast<Longhand*>(APP->engine->getModule(moduleId));
+		if (!module)
+			return;
+		module->restoreTake(take);
+		module->params[Longhand::SPEED_PARAM + take.lane].setValue(speed);
+	}
+	void undo() override {
+		apply(before, speedBefore);
+	}
+	void redo() override {
+		apply(after, speedAfter);
+	}
+};
+
+static void pickStandardShape(Longhand* module, int i, int shape, double cycleBeats) {
+	engine::Param& speed = module->params[Longhand::SPEED_PARAM + i];
+	StandardShapeAction* h = new StandardShapeAction;
+	h->name = "standard LFO shape";
+	h->moduleId = module->id;
+	module->saveTake(i, h->before);
+	h->speedBefore = speed.getValue();
+	module->drawStandardShape(i, shape, cycleBeats);
+	module->saveTake(i, h->after);
+	h->speedAfter = speed.getValue();
+	APP->history->push(h);
+}
+
+static void appendStandardShapes(Menu* menu, Longhand* module, int i) {
+	static const std::vector<std::string> shapes = {"Sine", "Triangle", "Square", "Up ramp", "Down ramp"};
+	static const std::vector<std::pair<std::string, double>> timings = {
+		{"1/16 note", 0.25}, {"1/8 note", 0.5}, {"1/4 note", 1}, {"1/2 note", 2}, {"Whole note", 4},
+		{"2 measures", 8}, {"4 measures", 16}, {"8 measures", 32}, {"16 measures", 64},
+	};
+	for (int shape = 0; shape < (int) shapes.size(); shape++) {
+		menu->addChild(createSubmenuItem(shapes[shape], "", [=](Menu* menu) {
+			for (const auto& timing : timings) {
+				double beats = timing.second;
+				menu->addChild(createMenuItem(timing.first, "", [=]() {
+					// A recording may have started while the menu was open.
+					if (module->recState != Longhand::REC_ON || module->recLane != i)
+						pickStandardShape(module, i, shape, beats);
+				}));
+			}
+		}));
+	}
+}
+
+
 /** Undo for adding, moving or removing a trigger input. */
 struct TriggersAction : history::ModuleAction {
 	Longhand::Triggers before, after;
@@ -1319,6 +1373,34 @@ struct LonghandWidget : ModuleWidget {
 
 	// ---- Menu -----------------------------------------------------------------------------------
 
+	/** Space plays or pauses, S stops and R records, on their own only: Ctrl+S and the like are Rack's. */
+	static int transportKey(int key, const std::string& keyName, int mods) {
+		if (mods & RACK_MOD_MASK)
+			return Longhand::KEY_NONE;
+		if (key == GLFW_KEY_SPACE)
+			return Longhand::KEY_PLAY;
+		if (keyName == "s")
+			return Longhand::KEY_STOP;
+		if (keyName == "r")
+			return Longhand::KEY_REC;
+		return Longhand::KEY_NONE;
+	}
+
+	/** Rack sends keys to the module under the mouse, also while one of its knobs is being turned. */
+	void onHoverKey(const HoverKeyEvent& e) override {
+		ModuleWidget::onHoverKey(e);
+		Longhand* module = getModule<Longhand>();
+		if (e.isConsumed() || !module || module->isBypassed())
+			return;
+		int key = transportKey(e.key, e.keyName, e.mods);
+		if (key == Longhand::KEY_NONE || (e.action != GLFW_PRESS && e.action != GLFW_REPEAT))
+			return;
+		// Holding a key down counts once.
+		if (e.action == GLFW_PRESS)
+			module->keysPressed |= key;
+		e.consume(this);
+	}
+
 	void step() override {
 		pushRecording(getModule<Longhand>());
 		ModuleWidget::step();
@@ -1391,6 +1473,9 @@ struct LonghandWidget : ModuleWidget {
 		for (int i = 0; i < NUM_LANES; i++) {
 			bool busy = module->recState == Longhand::REC_ON && module->recLane == i;
 			menu->addChild(createSubmenuItem(string::f("Lane %d", i + 1), "", [=](Menu* menu) {
+				menu->addChild(createSubmenuItem("Standard shapes", "", [=](Menu* menu) {
+					appendStandardShapes(menu, module, i);
+				}, busy));
 				menu->addChild(createSubmenuItem("Copy shape to", "", [=](Menu* menu) {
 					for (int to = 0; to < NUM_LANES; to++) {
 						if (to == i)
@@ -1415,6 +1500,7 @@ struct LonghandWidget : ModuleWidget {
 			[=]() { return std::find(rates.begin(), rates.end(), module->pulsesPerBeat) - rates.begin(); },
 			[=](size_t k) { module->setPulsesPerBeat(rates[k]); }));
 		menu->addChild(new MenuSeparator);
+		menu->addChild(createMenuLabel("Space: play or pause. S: stop. R: record."));
 		menu->addChild(createMenuLabel("Drag: draw. Click: play from there."));
 		menu->addChild(createMenuLabel("Bar above the screen: right-click to add a trigger input or child marker. Drag a marker to move it, right-click it to remove it."));
 		menu->addChild(createMenuLabel("Wheel: zoom time. Alt+wheel: zoom volts."));

@@ -317,9 +317,9 @@ struct Longhand : Module {
 		for (int n = 0; n < MAX_TRIGGERS; n++)
 			configInput<TriggerInfo>(TRIGGER_INPUT + n);
 		configParam(BPM_PARAM, 30.f, 300.f, 120.f, "Tempo without a clock", " BPM")->randomizeEnabled = false;
-		configButton(PLAY_PARAM, "Play or pause");
-		configButton(STOP_PARAM, "Stop (press again to go back to the start)");
-		configButton(REC_PARAM, "Record the selected lane");
+		configButton(PLAY_PARAM, "Play or pause (Space)");
+		configButton(STOP_PARAM, "Stop (S). Press again to go back to the start");
+		configButton(REC_PARAM, "Record the selected lane (R)");
 		configParam(RECORD_KNOB_PARAM, 0.f, 1.f, 0.5f, "Record knob", "%", 0.f, 100.f)->randomizeEnabled = false;
 		configButton(COUNT_IN_PARAM, "Two-bar count-in");
 		configParam<RecLengthQuantity>(REC_LENGTH_PARAM, 0.f, 64.f, 4.f, "Record length");
@@ -797,6 +797,39 @@ struct Longhand : Module {
 		lane.remeasure();
 	}
 
+	enum StandardShape { SINE, TRIANGLE, SQUARE, UP_RAMP, DOWN_RAMP, NUM_STANDARD_SHAPES };
+
+	/** Height of a standard shape at point k of a cycle of n points, 0 to 1. */
+	static float standardHeight(int shape, int k, int n) {
+		float p = (float) k / n;
+		switch (shape) {
+			case SINE: return 0.5f + 0.5f * std::sin(2.f * float(M_PI) * p);
+			case TRIANGLE: return p < 0.25f ? 0.5f + 2.f * p : p < 0.75f ? 1.5f - 2.f * p : 2.f * p - 1.5f;
+			case SQUARE: return p < 0.5f ? 1.f : 0.f;
+			// The last point is the far end of the ramp, so that it covers the whole range.
+			case UP_RAMP: return (float) k / (n - 1);
+			default: return 1.f - (float) k / (n - 1);
+		}
+	}
+
+	/** Replaces a lane's drawing with a standard shape that fills its range, one cycle every so many
+	beats. It repeats to fill the lane, which grows if the cycles don't fit evenly. */
+	void drawStandardShape(int i, int shape, double cycleBeats) {
+		Lane& lane = lanes[i];
+		double old = lengthOf(i);
+		// A synced lane has to be whole beats long to stay on the beat.
+		double beats = lane.sync ? std::ceil(old - 1e-6) : old;
+		beats = std::min(std::ceil(beats / cycleBeats - 1e-6) * cycleBeats, (double) MAX_BEATS);
+		if (std::fabs(beats - old) > 1e-9)
+			setLength(i, beats);
+		params[SPEED_PARAM + i].setValue(0.f);
+		int n = (int) std::round(cycleBeats * POINTS_PER_BEAT);
+		int count = clamp((int) std::round(beats * POINTS_PER_BEAT), 1, MAX_POINTS);
+		for (int k = 0; k < MAX_POINTS; k++)
+			lane.points[k] = k < count ? heightToVolts(i, standardHeight(shape, k % n, n)) : 0.f;
+		lane.remeasure();
+	}
+
 	void beginRecording() {
 		if (!takeStarted) {
 			saveTake(recLane, beforeTake);
@@ -950,6 +983,10 @@ struct Longhand : Module {
 
 	// ---- Buttons --------------------------------------------------------------------------------
 
+	/** Transport keys pressed since the buttons were last read. Set by the panel. */
+	enum TransportKey { KEY_NONE = 0, KEY_PLAY = 1, KEY_STOP = 2, KEY_REC = 4 };
+	std::atomic<int> keysPressed{0};
+
 	bool pressed(int param) {
 		return buttons[param].process(params[param].getValue() > 0.5f);
 	}
@@ -986,7 +1023,8 @@ struct Longhand : Module {
 			if (pressed(POLARITY_PARAM + i) && !recordingThis)
 				setBipolar(i, !lane.bipolar);
 		}
-		if (pressed(PLAY_PARAM)) {
+		int keys = keysPressed.exchange(0);
+		if (pressed(PLAY_PARAM) || (keys & KEY_PLAY)) {
 			if (running) {
 				pause();
 			}
@@ -995,13 +1033,13 @@ struct Longhand : Module {
 				holdForPulse();
 			}
 		}
-		if (pressed(STOP_PARAM)) {
+		if (pressed(STOP_PARAM) || (keys & KEY_STOP)) {
 			if (running)
 				pause();
 			else
 				restartAll();
 		}
-		if (pressed(REC_PARAM))
+		if (pressed(REC_PARAM) || (keys & KEY_REC))
 			pressRecord();
 		if (pressed(COUNT_IN_PARAM))
 			countIn = !countIn;

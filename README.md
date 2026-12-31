@@ -3,8 +3,8 @@
 [VCV Rack 2](https://vcvrack.com) modules by **Coming in Second**, also ported to the
 [4ms MetaModule](https://4mscompany.com/metamodule). The plugin contains
 [QSeq 4, 8 and 16](#qseq-4-8-and-16), [VibraLFo](#vibralfo), [BLOOTH](#blooth),
-[GOBETWEEN](#gobetween), [Evan's Howl](#evans-howl) and [Longhand](#longhand). Longhand is
-for VCV Rack only.
+[GOBETWEEN](#gobetween), [Evan's Howl](#evans-howl), [Longhand](#longhand) and
+[Shorthand](#shorthand). Longhand is for VCV Rack only.
 
 ## Download
 
@@ -372,6 +372,83 @@ Pick a sine, triangle, square, up ramp or down ramp, then how long each cycle la
 to fill its LENGTH. If the cycles don't fit evenly, the lane gets longer. SPEED goes back to
 x1 so the timing is right.
 
+## Shorthand
+
+<img src="docs/shorthand.png" alt="Shorthand panel in VCV Rack" width="430">
+
+Shorthand records the movement of a knob and plays it back as an LFO. Turn the big
+**RECORD** knob while it's recording, and it repeats every move you made, freely or in time
+with a clock. It's a smaller, one-lane relative of [Longhand](#longhand), and it also runs
+on the MetaModule.
+
+### Recording
+
+Turn the transport knob to **REC**, then turn **RECORD**. Shorthand records once around its
+LENGTH, replacing what was there, then goes straight on to playing it back. New recording
+shows in red on the screen.
+
+Recording starts from wherever Shorthand is playing. To record from the beginning, turn the
+knob to **STOP** first, then up to REC.
+
+The knob stays at REC when the recording is done. To record again, turn it away and back.
+Turning it away while you're recording ends the recording early, and keeps what you've done
+so far.
+
+| Control | What it does |
+|---|---|
+| **RECORD** | The knob whose movements are recorded. All the way down is the lowest voltage, all the way up is the highest. |
+| **STOP** | Stops, and goes back to the start. |
+| **PAUSE** | Stops where it is, and holds that voltage. |
+| **PLAY** | Plays the recording, round and round. |
+| **REC** | Starts recording. |
+| **COUNT-IN** | Counts off two bars on the screen before recording starts. The LFO waits where it is, then carries on from there. |
+| **LOOP REC** | Keeps recording over itself, round and round, until you stop it. |
+
+### Playing it back
+
+| Control | What it does |
+|---|---|
+| **SPEED** | How fast it plays, from 1/16 speed to 16 times. When SYNC is on, it steps through halves and doubles, and each change starts on the next beat. |
+| **SYNC** | Keeps it in time with the clock, or lets it run freely. |
+| **DIR** | Forward, backward, or back and forth. |
+| **LENGTH** | How long it is before it repeats, from 1 beat to 64 bars. |
+| **POLARITY** | **BI** swings above and below 0 V. **UNI** only goes up from 0 V. |
+| **RANGE** | How many volts it covers: 1, 2, 5 or 10 V. A smaller range cuts off anything you recorded outside it. Widen it again and it comes back. |
+| **DEPTH** | The size of the whole shape, from full down to nothing. |
+| **BPM** | The tempo when CLOCK isn't patched. With SYNC off, it always follows this knob. |
+
+### Inputs and outputs
+
+| Jack | What it does |
+|---|---|
+| **AMP CV** | Changes the size of the shape from where DEPTH sets it. 0 V leaves it alone, −10 V flattens it to nothing, and +10 V stretches it until its peak fills the range. |
+| **RESET** | Sends it back to the start. |
+| **REC** | A trigger starts recording. Another one ends it. |
+| **CLOCK** | Sets the tempo from an external clock. It expects one pulse per beat, and other rates are in the right-click menu. |
+| **OUT** | The recorded voltage. |
+| **CLICK** | A metronome click for the count-in. Patch it to your mixer to hear it. |
+
+The right-click menu can also undo your last recording, or bring it back.
+
+### In VCV Rack
+
+These keys work while the mouse is over Shorthand, including while you're turning RECORD.
+The transport knob turns to match.
+
+| Key | What it does |
+|---|---|
+| **Space** | Play or pause. |
+| **S** | Stop and go back to the start. |
+| **R** | Start recording. Press it again to finish. |
+
+Ctrl+Z undoes a recording too.
+
+### On the MetaModule
+
+PLAY, RECORD, PAUSE and STOP show in large text across Shorthand's screen for a moment
+whenever they change. Every knob and switch can be mapped to one of the MetaModule's knobs,
+so you can record and change settings by hand.
+
 ## Installing
 
 **VCV Rack:** copy the `.vcvplugin` file into your Rack plugins folder, then restart Rack.
@@ -411,7 +488,7 @@ You need:
 
 ```bash
 cd metamodule
-./make-assets.sh        # only needed after changing the key, knob or fader SVGs
+./make-assets.sh        # only needed after changing the key, knob, fader or switch SVGs
 cmake --fresh -B build -G Ninja -DMETAMODULE_SDK_DIR=/path/to/metamodule-plugin-sdk
 cmake --build build
 ```

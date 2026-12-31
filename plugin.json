@@ -1,7 +1,7 @@
 {
   "slug": "ComingInSecond",
   "name": "Coming in Second",
-  "version": "2.6.0",
+  "version": "2.7.0",
   "license": "GPL-3.0-or-later",
   "brand": "Coming in Second",
   "author": "Jeremy Jensen",
@@ -101,7 +101,7 @@
       "slug": "Shorthand",
       "name": "Shorthand",
       "description": "A knob recorder: turn a knob to record an LFO, and play it back free-running or synced to a clock",
-      "manualUrl": "https://github.com/cominginsecond/ComingInSecond#readme",
+      "manualUrl": "https://github.com/cominginsecond/ComingInSecond#shorthand",
       "tags": [
         "LFO",
         "Recording"

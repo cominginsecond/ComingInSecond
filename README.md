@@ -293,15 +293,34 @@ drawing on it.
 | Control | What it does |
 |---|---|
 | **SPEED** | How fast the lane plays, from 1/16 speed to 16 times. When SYNC is on, the knob clicks through halves and doubles, and each change starts on the next beat. The lane carries on from where it is. |
-| **SYNC** | Keeps the lane in time with the clock, or lets it run freely. |
+| **SYNC** | Keeps the lane in time with the clock, or lets it run freely. See [With SYNC off](#with-sync-off). |
 | **DIR** | Forward, backward, or back and forth. Playback turns around right where it is. |
-| **LENGTH** | How long the lane is before it repeats, from 1 beat to 64 bars. The knob clicks from one length to the next: whole beats up to 4 bars, then whole bars. Playback stays where it is when you change it, unless that spot is past the new end. |
-| **BI/UNI** | Bipolar swings above and below 0 V, with 0 V in the middle of the lane. Unipolar only goes up from 0 V, at the bottom, and cuts off anything you drew below it. |
+| **LENGTH** | How long the lane is before it repeats, from 1 beat to 64 bars. The knob clicks from one length to the next: whole beats up to 4 bars, then whole bars. With SYNC off, it's a time instead, up to 5 minutes. Playback stays where it is when you change it, unless that spot is past the new end. |
+| **BI/UNI** | Unipolar only goes up from 0 V, at the bottom of the lane. Bipolar swings above and below 0 V, with 0 V in the middle. Lanes start out unipolar. If you switch a bipolar lane to unipolar, anything below 0 V is cut off, and it comes back if you switch again. |
 | **RANGE** | How many volts the lane covers: 1, 2, 5 or 10 V. Click to step through them. A small range gives you more room to draw small movements. It doesn't change the voltages you've drawn, but anything outside the range is cut off flat. Widen it again and it comes back. |
 | **DEPTH** | The size of the whole shape, from full down to nothing. When it's turned down, the screen shows the smaller shape with your drawing faintly behind it. |
 | **AMP CV** | Changes the size of the shape from where DEPTH sets it. 0 V leaves it alone, −10 V flattens it to nothing, and +10 V stretches it until its peak fills the range. The screen shows the changed shape as it moves, with your drawing faintly behind it. |
 | **RESET** | Sends the lane back to its start. |
 | **OUT** | The lane's voltage. |
+
+### With SYNC off
+
+With SYNC off there are no beats or measures, only time. The grid goes away, and LENGTH reads in
+minutes, seconds and milliseconds.
+
+- **Turn LENGTH all the way down and record**, and the lane gets as long as your recording, up to 5
+  minutes. LENGTH moves there when you stop.
+- **Turn LENGTH all the way down again** to make it longer. It keeps playing what you have, and if
+  you're still recording at the end, it carries on past it.
+- **Turn LENGTH up** to set the length yourself. Recording then goes once around it. A shorter LENGTH
+  only hides the rest, so you can turn it back up.
+
+Recording starts as soon as you press REC, with no count-in or snapping. You can't draw on a lane
+while its LENGTH is all the way down. Snapping for markers is off on these lanes too.
+
+Turning SYNC off keeps your shape, and it goes on playing at the same speed. Turning SYNC back on
+clears it, so you get a warning first: press SYNC a second time within 5 seconds to go ahead, or
+leave it to keep the lane. Ctrl+Z brings a cleared lane back.
 
 ### Trigger inputs
 
@@ -344,7 +363,7 @@ to begin with, once around the lane's LENGTH. To record a lane from the beginnin
 | **COUNT-IN** | Counts off one bar on the screen before recording starts, or two if you set **Count-in length** in the right-click menu. The lane waits where it is, then carries on from there. It's off to begin with. |
 | **RECORD MODE: ONCE** | Records once around the lane, then plays straight on. |
 | **RECORD MODE: LOOP** | Keeps recording over itself, round and round the lane, until you press REC again. The lane's length stays the same. |
-| **RECORD MODE: OPEN** | Records until you press REC again. When you record past the end of the lane, the lane gets longer to fit, up to 64 bars. If you stop before the end, its length stays the same. A lane playing backward doesn't get longer: it keeps going round until you press REC. |
+| **RECORD MODE: OPEN** | Records until you press REC again. When you record past the end of the lane, the lane gets longer to fit, up to 64 bars, or 5 minutes with SYNC off. If you stop before the end, its length stays the same. A lane playing backward doesn't get longer: it keeps going round until you press REC. |
 
 The keys in brackets work while the mouse is over Longhand, including while you're turning the
 RECORD KNOB.
@@ -355,7 +374,7 @@ RECORD KNOB.
 |---|---|
 | **CLOCK** | Sets the tempo from an external clock. It expects one pulse per beat, and other rates are in the right-click menu. |
 | **RESET** | Sends all four lanes back to the start. |
-| **BPM** | The tempo when CLOCK isn't patched. The knob moves in whole BPM. Lanes with SYNC off always follow this knob. |
+| **BPM** | The tempo when CLOCK isn't patched. The knob moves in whole BPM. Lanes with SYNC off ignore it, and it fades out when all four are off. |
 | **CLICK** | A metronome click for the count-in. Patch it to your mixer to hear it. |
 
 ### Getting around the screen
@@ -374,7 +393,7 @@ to a file and loading it back.
 
 **Standard shapes**, in the same submenu, gives you a starting point to draw or record over.
 Pick a sine, triangle, square, up ramp or down ramp, then how long each cycle lasts, from a
-1/16 note to 16 measures. The shape replaces what's in the lane, fills its RANGE, and repeats
+1/16 note to 16 measures, or from 0.1 seconds to 5 minutes with SYNC off. The shape replaces what's in the lane, fills its RANGE, and repeats
 to fill its LENGTH. If the cycles don't fit evenly, the lane gets longer. SPEED goes back to
 x1 so the timing is right.
 
@@ -403,6 +422,9 @@ The knob stays at REC when the recording is done. To record again, turn it away 
 Turning it away while you're recording ends the recording early, and keeps what you've done
 so far.
 
+To start over, click **CLEAR** on the screen, or pick **Clear** in the right-click menu, which also
+works on the MetaModule. With SYNC off, it turns LENGTH all the way down too, ready for a new recording.
+
 | Control | What it does |
 |---|---|
 | **RECORD** | The knob whose movements are recorded. All the way down is the lowest voltage, all the way up is the highest. |
@@ -418,13 +440,31 @@ so far.
 | Control | What it does |
 |---|---|
 | **SPEED** | How fast it plays, from 1/16 speed to 16 times. When SYNC is on, the knob clicks through halves and doubles, and each change starts on the next beat. |
-| **SYNC** | Keeps it in time with the clock, or lets it run freely. |
+| **SYNC** | Keeps it in time with the clock, or lets it run freely. See [With SYNC off](#with-sync-off-1). |
 | **DIR** | Forward, backward, or back and forth. |
-| **LENGTH** | How long it is before it repeats, from 1 beat to 64 bars. The knob clicks from one length to the next: whole beats up to 4 bars, then whole bars. |
-| **POLARITY** | **BI** swings above and below 0 V. **UNI** only goes up from 0 V. |
+| **LENGTH** | How long it is before it repeats, from 1 beat to 64 bars. The knob clicks from one length to the next: whole beats up to 4 bars, then whole bars. With SYNC off, it's a time instead, up to 5 minutes. |
+| **POLARITY** | **UNI** only goes up from 0 V. **BI** swings above and below 0 V. It starts out on UNI. |
 | **RANGE** | How many volts it covers: 1, 2, 5 or 10 V. A smaller range cuts off anything you recorded outside it. Widen it again and it comes back. |
 | **DEPTH** | The size of the whole shape, from full down to nothing. |
-| **BPM** | The tempo when CLOCK isn't patched. The knob moves in whole BPM. With SYNC off, it always follows this knob. |
+| **BPM** | The tempo when CLOCK isn't patched. The knob moves in whole BPM. With SYNC off, it does nothing. |
+
+### With SYNC off
+
+With SYNC off there are no beats or measures, only time. The grid goes away, and LENGTH reads in
+minutes, seconds and milliseconds.
+
+- **Turn LENGTH all the way down and record**, and it gets as long as your recording, up to 5
+  minutes. LENGTH moves there when you stop.
+- **Turn LENGTH all the way down again** to make it longer. It keeps playing what you have, and if
+  you're still recording at the end, it carries on past it.
+- **Turn LENGTH up** to set the length yourself. Recording then goes once around it. A shorter LENGTH
+  only hides the rest, so you can turn it back up.
+
+Recording starts right away, with no count-in or snapping.
+
+Turning SYNC off keeps your shape, and it goes on playing at the same speed. Turning SYNC back on
+clears it, so you get a warning first: you have 5 seconds to switch it back. **Undo SYNC change**
+in the right-click menu brings a cleared recording back.
 
 ### Inputs and outputs
 
@@ -443,11 +483,11 @@ so far.
 note, so it starts in time. With COUNT-IN on, the full count starts there instead.
 
 **Standard shapes** gives you a starting point to play as it is, or record over. Pick a sine,
-triangle, saw or square, then how long each cycle lasts, from a 1/16 note to 16 measures. The
-shape replaces what's there, fills the RANGE, and repeats to fill the LENGTH. If the cycles
-don't fit evenly, LENGTH gets longer. SPEED goes back to x1 so the timing is right.
+triangle, saw or square, then how long each cycle lasts, from a 1/16 note to 16 measures, or
+from 0.1 seconds to 5 minutes with SYNC off. The shape replaces what's there, fills the RANGE,
+and repeats to fill the LENGTH. If the cycles don't fit evenly, LENGTH gets longer. SPEED goes back to x1 so the timing is right.
 
-The menu can also undo your last recording or standard shape, or bring it back.
+**Clear** wipes the recording, and the menu can also undo the last thing you did to it, or bring it back.
 
 ### In VCV Rack
 
@@ -460,7 +500,18 @@ The transport knob turns to match.
 | **S** | Stop and go back to the start. |
 | **R** | Start recording. Press it again to finish. |
 
-Ctrl+Z undoes a recording or a standard shape too.
+You can zoom in on the screen, in the same way as on Longhand:
+
+| Mouse | What it does |
+|---|---|
+| **Wheel** | Zooms in on time, around the mouse. |
+| **Alt+wheel** | Zooms in on the voltage. |
+| **Shift+wheel** or **Shift+drag** | Moves the view when you're zoomed in. |
+
+While it plays, the view follows the playback position, so pause first to look somewhere else. The
+thin bar above the shape shows which part you're looking at.
+
+Ctrl+Z undoes a recording, a standard shape or a clear too.
 
 ### On the MetaModule
 

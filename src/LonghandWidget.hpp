@@ -6,22 +6,25 @@ struct DrawStrokeAction : history::ModuleAction {
 	int lane;
 	int first;
 	std::vector<float> before, after;
+	/** How much of a lane with SYNC off is used. */
+	double contentBefore = 0.0, contentAfter = 0.0;
 
 	DrawStrokeAction() {
 		name = "draw LFO";
 	}
-	void apply(const std::vector<float>& points) {
+	void apply(const std::vector<float>& points, double content) {
 		Longhand* module = dynamic_cast<Longhand*>(APP->engine->getModule(moduleId));
 		if (!module)
 			return;
 		std::copy(points.begin(), points.end(), module->lanes[lane].points.begin() + first);
+		module->lanes[lane].content = content;
 		module->lanes[lane].remeasure();
 	}
 	void undo() override {
-		apply(before);
+		apply(before, contentBefore);
 	}
 	void redo() override {
-		apply(after);
+		apply(after, contentAfter);
 	}
 };
 
@@ -35,13 +38,14 @@ static void clearLane(Longhand* module, int i) {
 	h->lane = i;
 	h->first = 0;
 	h->before = lane.points;
+	h->contentBefore = lane.content;
 	lane.clear();
 	h->after = lane.points;
 	APP->history->push(h);
 }
 
 
-/** Undo for a knob recording. It joins the history when the recording starts, so undoing it midway
+/** Undo for a knob recording, or for switching SYNC, which changes the drawing too. It joins the history when the recording starts, so undoing it midway
 calls the recording off. What was recorded is kept at that point, for redo. */
 struct RecordAction : history::ModuleAction {
 	Longhand::Take before, after;
@@ -70,6 +74,8 @@ static void pushRecording(Longhand* module) {
 	RecordAction* h = new RecordAction;
 	h->moduleId = module->id;
 	h->before = module->beforeTake;
+	if (module->takeIsSync)
+		h->name = "switch LFO sync";
 	module->takeStarted = false;
 	APP->history->push(h);
 }
@@ -114,9 +120,10 @@ static void appendStandardShapes(Menu* menu, Longhand* module, int i) {
 		{"1/16 note", 0.25}, {"1/8 note", 0.5}, {"1/4 note", 1}, {"1/2 note", 2}, {"Whole note", 4},
 		{"2 measures", 8}, {"4 measures", 16}, {"8 measures", 32}, {"16 measures", 64},
 	};
+	const auto& cycles = module->lanes[i].sync ? timings : FREE_CYCLES;
 	for (int shape = 0; shape < (int) shapes.size(); shape++) {
-		menu->addChild(createSubmenuItem(shapes[shape], "", [=](Menu* menu) {
-			for (const auto& timing : timings) {
+		menu->addChild(createSubmenuItem(shapes[shape], "", [=, &cycles](Menu* menu) {
+			for (const auto& timing : cycles) {
 				double beats = timing.second;
 				menu->addChild(createMenuItem(timing.first, "", [=]() {
 					// A recording may have started while the menu was open.
@@ -193,10 +200,10 @@ static std::vector<int> triggersOn(Longhand* module, int lane) {
 	return numbers;
 }
 
-static void appendMarkerSnap(Menu* menu, Longhand* module) {
+static void appendMarkerSnap(Menu* menu, Longhand* module, bool disabled = false) {
 	menu->addChild(createIndexSubmenuItem("Snap markers and triggers to", SNAP_NAMES,
 		[=]() { return snapIndex(module->markerSnap); },
-		[=](size_t k) { module->markerSnap = SNAPS[k]; }));
+		[=](size_t k) { module->markerSnap = SNAPS[k]; }, disabled));
 }
 
 /** Removes the trigger inputs and markers of one lane, or of every lane if it is -1. */
@@ -225,7 +232,7 @@ static void appendMarkerMenu(Menu* menu, Longhand* module, Marker m) {
 	const Longhand::Trigger& t = module->triggers[m.trigger];
 	std::string letter = Longhand::triggerName(m.trigger);
 	menu->addChild(createMenuLabel(string::f("Marker %s%d, lane %d at %s", letter.c_str(), m.index + 1, t.lane + 1,
-		Longhand::placeName(t.beats[m.index]).c_str())));
+		module->placeText(t.lane, t.beats[m.index]).c_str())));
 	if (t.count > 1)
 		menu->addChild(createMenuItem("Remove this marker", "", [=]() { removeMarker(module, m); }));
 	menu->addChild(createMenuItem("Remove trigger input " + letter + (t.count > 1 ? " and all its markers" : ""), "",
@@ -255,6 +262,11 @@ struct DrawScreen : OpaqueWidget {
 	float lastHeight = 0.f;
 	int firstChanged = 0, lastChanged = 0;
 	std::vector<float> beforeStroke;
+	double contentBeforeStroke = 0.0;
+	/** The stroke was on a lane with no length, so it did nothing but say so. */
+	bool refused = false;
+	int hintLane = -1;
+	double hintUntil = 0.0;
 	float lastZoom = -1.f;
 
 	/** How far each lane is scrolled, 0 to 1. They part ways when their cursors do. The SCROLL knob shows the
@@ -281,10 +293,10 @@ struct DrawScreen : OpaqueWidget {
 			return 16.0;
 		if (!module->recordingOpen(i))
 			return module->lengthOf(i);
-		double beats = module->recBase;
+		double beats = module->recFromZero ? std::max(module->recBase, 8.0) : module->recBase;
 		while (beats < module->lanes[i].length)
 			beats *= 2.0;
-		return std::min(beats, (double) MAX_BEATS);
+		return std::min(beats, module->maxBeats(i));
 	}
 
 	/** The fraction of a lane's length on show for a ZOOM TIME knob position. */
@@ -456,13 +468,14 @@ struct DrawScreen : OpaqueWidget {
 		if (!module || e.button != GLFW_MOUSE_BUTTON_LEFT)
 			return;
 		dragStartMouse = APP->scene->rack->getMousePos();
-		changed = false;
+		changed = refused = false;
 		strokeLane = laneAt(dragStartPos);
 		module->selected = strokeLane;
 		// The recording owns its lane until it finishes.
 		drawing = !panning && !onClear && !isRecording(strokeLane);
 		if (drawing) {
 			beforeStroke = module->lanes[strokeLane].points;
+			contentBeforeStroke = module->lanes[strokeLane].content;
 			lastIndex = indexAt(strokeLane, dragStartPos);
 			lastHeight = heightAt(strokeLane, dragStartPos);
 			firstChanged = lastChanged = lastIndex;
@@ -486,8 +499,17 @@ struct DrawScreen : OpaqueWidget {
 		// A click on its own draws nothing. It moves the lane's cursor instead, in onDragEnd().
 		if (!changed && pos.minus(dragStartPos).norm() * getAbsoluteZoom() < CLICK_SLOP)
 			return;
+		if (module->noLength(strokeLane)) {
+			refused = true;
+			hintLane = strokeLane;
+			hintUntil = system::getTime() + 2.0;
+			return;
+		}
 		changed = true;
-		std::vector<float>& points = module->lanes[strokeLane].points;
+		Longhand::Lane& lane = module->lanes[strokeLane];
+		if (!lane.sync)
+			lane.content = std::max(lane.content, module->lengthOf(strokeLane));
+		std::vector<float>& points = lane.points;
 		int step = index >= lastIndex ? 1 : -1;
 		int distance = std::abs(index - lastIndex);
 		for (int k = 0; k <= distance; k++)
@@ -500,7 +522,7 @@ struct DrawScreen : OpaqueWidget {
 	}
 
 	void onDragEnd(const DragEndEvent& e) override {
-		if (module && drawing && !changed) {
+		if (module && drawing && !changed && !refused) {
 			module->seekBeats = (double) indexAt(strokeLane, dragStartPos) / POINTS_PER_BEAT;
 			module->seekLane = strokeLane;
 		}
@@ -512,9 +534,11 @@ struct DrawScreen : OpaqueWidget {
 			h->first = firstChanged;
 			h->before.assign(beforeStroke.begin() + firstChanged, beforeStroke.begin() + lastChanged + 1);
 			h->after.assign(points.begin() + firstChanged, points.begin() + lastChanged + 1);
+			h->contentBefore = contentBeforeStroke;
+			h->contentAfter = module->lanes[strokeLane].content;
 			APP->history->push(h);
 		}
-		drawing = panning = changed = onClear = false;
+		drawing = panning = changed = refused = onClear = false;
 	}
 
 	float viewCenterClamped(float center) {
@@ -600,7 +624,9 @@ struct DrawScreen : OpaqueWidget {
 		double shown = v.width * length;
 		float w = box.size.x;
 
-		// Vertical lines: the finest division that isn't too crowded, with bars and beats brighter.
+		// Vertical lines: the finest division that isn't too crowded, with bars and beats brighter. With SYNC off
+		// there are no beats, so there are none.
+		bool beats = !module || module->lanes[i].sync;
 		static const double STEPS[] = {1.0 / 16, 1.0 / 4, 1, 4, 16, 64};
 		double step = 64;
 		for (double s : STEPS) {
@@ -609,7 +635,7 @@ struct DrawScreen : OpaqueWidget {
 				break;
 			}
 		}
-		for (int k = (int) std::ceil(first / step - 1e-9); k * step <= first + shown; k++) {
+		for (int k = (int) std::ceil(first / step - 1e-9); beats && k * step <= first + shown; k++) {
 			double beat = k * step;
 			float x = (beat - first) / shown * w;
 			bool bar = std::fmod(beat, BEATS_PER_BAR) < 1e-9;
@@ -629,7 +655,7 @@ struct DrawScreen : OpaqueWidget {
 		int divisions = isExpanded() ? 8 : 4;
 		while (divisions * v.height < (isExpanded() ? 7.9f : 3.9f))
 			divisions *= 2;
-		bool bipolar = module ? module->lanes[i].bipolar : i != 1;
+		bool bipolar = module && module->lanes[i].bipolar;
 		for (int k = (int) std::ceil(v.bottom * divisions - 1e-4f); k <= (v.bottom + v.height) * divisions + 1e-4f; k++) {
 			float height = float(k) / divisions;
 			float y = yOf(height, v, r);
@@ -637,7 +663,7 @@ struct DrawScreen : OpaqueWidget {
 			line(vg, 0, y, w, y, zeroLine ? nvgRGB(0xb0, 0xb0, 0xb0) : nvgRGB(0x2c, 0x2c, 0x2c), zeroLine ? 1.f : 0.8f);
 			bool ends = k == 0 || k == divisions;
 			if (isExpanded() || ends || zeroLine) {
-				float volts = module ? module->heightToVolts(i, height) : bipolar ? 10.f * height - 5.f : 5.f * height;
+				float volts = module ? module->heightToVolts(i, height) : 5.f * height;
 				if (std::fabs(volts) < 0.0005f)
 					volts = 0.f;
 				std::string s = string::f(volts > 0.f ? "+%.3g V" : "%.3g V", volts);
@@ -793,6 +819,8 @@ struct DrawScreen : OpaqueWidget {
 		// During the count-in, only the numbers move. The recording lane's cursor waits where it will start.
 		if (!module || (module->recState == Longhand::REC_COUNT_IN && i != module->recLane))
 			return;
+		if (module->isEmpty(i) && !isRecording(i))
+			return;
 		View v = viewOf(i);
 		Rect r = laneRect(i);
 		double x = (module->lanes[i].position / shownBeats(i) - v.start) / v.width * box.size.x;
@@ -830,10 +858,11 @@ struct DrawScreen : OpaqueWidget {
 		text(vg, 5.f, y, string::f("%d", i + 1), isExpanded() ? 15.f : 11.f, LANE_COLORS[i], NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE);
 		if (!module)
 			return;
-		std::string s = upper(beatsText(module->lengthOf(i))) + "   " + module->speedText(i);
+		std::string s = upper(module->lengthText(i)) + "   " + module->speedText(i);
 		NVGcolor color = nvgRGB(0x9a, 0x9a, 0x9a);
 		if (isRecording(i)) {
-			s = "RECORDING   " + string::f("%d.%d", (int) module->lanes[i].position / BEATS_PER_BAR + 1, (int) module->lanes[i].position % BEATS_PER_BAR + 1);
+			double p = module->lanes[i].position;
+			s = "RECORDING   " + (module->lanes[i].sync ? string::f("%d.%d", (int) p / BEATS_PER_BAR + 1, (int) p % BEATS_PER_BAR + 1) : timeText(p));
 			color = COLOR_REC;
 		}
 		text(vg, 20.f, y, s, 9.f, color, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE);
@@ -853,6 +882,33 @@ struct DrawScreen : OpaqueWidget {
 		nvgStroke(vg);
 		Vec c = r.getCenter();
 		text(vg, c.x, c.y + 0.5f, "CLEAR", 9.f, hovered ? nvgRGB(0, 0, 0) : nvgRGB(0xc0, 0xc0, 0xc0), NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE);
+	}
+
+	/** Words across the middle of a lane, about its LENGTH or SYNC. */
+	void drawMessage(NVGcontext* vg, int i) {
+		if (!module || isRecording(i))
+			return;
+		std::string s;
+		NVGcolor color = nvgRGB(0xff, 0x8a, 0x68);
+		if (module->lanes[i].syncWarning > 0.f) {
+			s = "SYNC ON CLEARS THIS LANE. PRESS AGAIN";
+		}
+		else if (i == hintLane && system::getTime() < hintUntil) {
+			s = "TURN UP LENGTH TO DRAW";
+		}
+		else if (module->isEmpty(i)) {
+			s = "NO LENGTH YET. RECORD, OR TURN UP LENGTH";
+			color = nvgRGB(0x80, 0x80, 0x80);
+		}
+		if (s.empty())
+			return;
+		float size = isExpanded() ? 24.f : 15.f;
+		Vec c = laneRect(i).getCenter();
+		nvgBeginPath(vg);
+		nvgRect(vg, c.x - size * 11.5f, c.y - size * 0.75f, size * 23.f, size * 1.5f);
+		nvgFillColor(vg, nvgRGBA(0x0b, 0x0b, 0x0b, 0xd8));
+		nvgFill(vg);
+		text(vg, c.x, c.y, s, size, color, NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE);
 	}
 
 	/** The big count-in number, or what the module is waiting for. */
@@ -904,6 +960,7 @@ struct DrawScreen : OpaqueWidget {
 			drawPlayhead(vg, sel);
 			drawLaneInfo(vg, sel);
 			drawClearButton(vg, sel);
+			drawMessage(vg, sel);
 		}
 		else {
 			float h = box.size.y / NUM_LANES;
@@ -916,6 +973,7 @@ struct DrawScreen : OpaqueWidget {
 				drawPlayhead(vg, i);
 				drawLaneInfo(vg, i);
 				drawClearButton(vg, i);
+				drawMessage(vg, i);
 				nvgRestore(vg);
 				if (i > 0)
 					line(vg, 0, i * h, box.size.x, i * h, nvgRGB(0x88, 0x88, 0x88), 1.f);
@@ -1024,15 +1082,17 @@ struct TriggerBar : OpaqueWidget {
 			appendMarkerMenu(menu, module, near);
 			menu->addChild(new MenuSeparator);
 		}
-		menu->addChild(createMenuLabel(string::f("Lane %d at %s", lane + 1, Longhand::placeName(beats).c_str())));
+		menu->addChild(createMenuLabel(string::f("Lane %d at %s", lane + 1, module->placeText(lane, beats).c_str())));
+		// Without a length there is nowhere to put a marker.
+		bool empty = module->isEmpty(lane);
 		int used = 0;
 		for (const Longhand::Trigger& t : module->triggers)
 			used += t.active;
-		menu->addChild(createMenuItem("Add trigger input here", used < MAX_TRIGGERS ? "" : "all in use", [=]() {
+		menu->addChild(createMenuItem("Add trigger input here", empty ? "no length" : used < MAX_TRIGGERS ? "" : "all in use", [=]() {
 			Longhand::Triggers before = module->triggers;
 			if (module->addTrigger(lane, beats) >= 0)
 				APP->history->push(triggersAction(module, "add trigger input", before));
-		}, used >= MAX_TRIGGERS));
+		}, empty || used >= MAX_TRIGGERS));
 		for (int n = 0; n < MAX_TRIGGERS; n++) {
 			const Longhand::Trigger& t = module->triggers[n];
 			if (!t.active || t.lane != lane)
@@ -1043,10 +1103,10 @@ struct TriggerBar : OpaqueWidget {
 				Longhand::Triggers before = module->triggers;
 				if (module->addMarker(n, beats))
 					APP->history->push(triggersAction(module, "add child marker", before));
-			}, full));
+			}, empty || full));
 		}
 		menu->addChild(new MenuSeparator);
-		appendMarkerSnap(menu, module);
+		appendMarkerSnap(menu, module, !module->lanes[lane].sync);
 		menu->addChild(createSubmenuItem("Clear triggers and markers", "", [=](Menu* menu) {
 			auto count = [=](int lane) {
 				int n = triggersOn(module, lane).size();
@@ -1307,10 +1367,11 @@ struct LonghandWidget : ModuleWidget {
 	void knob(float xMm, float yMm, int param) {
 		addParam(createParamCentered<SmallKnob>(mm2px(Vec(xMm, yMm)), module, param));
 	}
-	void detentKnob(float xMm, float yMm, int param, std::function<float(float)> detent) {
+	DetentKnob* detentKnob(float xMm, float yMm, int param, std::function<float(float)> detent) {
 		DetentKnob* k = createParamCentered<DetentKnob>(mm2px(Vec(xMm, yMm)), module, param);
 		k->detent = detent;
 		addParam(k);
+		return k;
 	}
 	void jackIn(float xMm, float yMm, int input) {
 		addInput(createInputCentered<PJ301MPort>(mm2px(Vec(xMm, yMm)), module, input));
@@ -1356,19 +1417,21 @@ struct LonghandWidget : ModuleWidget {
 			});
 			detentKnob(xSpeed, y, Longhand::SPEED_PARAM + i, [=](float x) { return module->speedDetent(i, x); });
 			button(xSync, y, 8.4f, Longhand::SYNC_PARAM + i, [=]() {
-				return Face{"", FaceButton::NOTE, !module || module->lanes[i].sync, COLOR_CREAM};
+				// Flashes while it waits for a second press.
+				bool on = !module || module->lanes[i].sync || (module->lanes[i].syncWarning > 0.f && std::fmod(system::getTime(), 0.5) < 0.25);
+				return Face{"", FaceButton::NOTE, on, COLOR_CREAM};
 			});
 			button(xDir, y, 8.4f, Longhand::DIR_PARAM + i, [=]() {
 				int d = module ? module->lanes[i].direction : 0;
 				return Face{"", d == Longhand::FORWARD ? FaceButton::RIGHT : d == Longhand::BACKWARD ? FaceButton::LEFT : FaceButton::BOTH, true, COLOR_CREAM};
 			});
-			detentKnob(xLength, y, Longhand::LENGTH_PARAM + i, lengthDetent);
+			detentKnob(xLength, y, Longhand::LENGTH_PARAM + i, [=](float x) { return module->lengthDetentOf(i, x); });
 			button(xPolarity, y, 8.4f, Longhand::POLARITY_PARAM + i, [=]() {
-				bool bipolar = module ? module->lanes[i].bipolar : i != 1;
+				bool bipolar = module && module->lanes[i].bipolar;
 				return Face{bipolar ? "BI" : "UNI", FaceButton::NONE, true, COLOR_CREAM};
 			});
 			button(xRange, y, 10.f, Longhand::RANGE_PARAM + i, [=]() {
-				bool bipolar = module ? module->lanes[i].bipolar : i != 1;
+				bool bipolar = module && module->lanes[i].bipolar;
 				int volts = module ? (int) module->rangeVolts(i) : 5;
 				return Face{string::f(bipolar ? "\u00b1%d V" : "%d V", volts), FaceButton::NONE, false, COLOR_CREAM};
 			})->momentary = false;
@@ -1408,7 +1471,9 @@ struct LonghandWidget : ModuleWidget {
 		label(24.f, labelY, "RESET");
 		jackIn(24.f, y, Longhand::RESET_INPUT);
 		label(38.f, labelY, "BPM");
-		detentKnob(38.f, y, Longhand::BPM_PARAM, [](float x) { return std::round(x); });
+		detentKnob(38.f, y, Longhand::BPM_PARAM, [](float x) { return std::round(x); })->idle = [=]() {
+			return std::none_of(module->lanes, module->lanes + NUM_LANES, [](const Longhand::Lane& lane) { return lane.sync; });
+		};
 		label(52.f, labelY, "CLICK");
 		addOutput(createOutputCentered<PJ301MPort>(mm2px(Vec(52.f, y)), module, Longhand::CLICK_OUTPUT));
 
@@ -1505,13 +1570,28 @@ struct LonghandWidget : ModuleWidget {
 		APP->history->push(h);
 	}
 
-	/** Puts a saved shape in a lane, with its length and range. */
+	/** Puts a saved shape in a lane, with its length and range. One in time, not beats, turns the lane's SYNC
+	off. One in beats is taken as time if the lane has SYNC off already. */
 	static bool loadShape(Longhand* module, int i, json_t* root) {
 		if (!module->shapeFromJson(i, root))
 			return false;
-		if (json_t* j = json_object_get(root, "beats"))
-			if (json_number_value(j) > 0.0)
-				module->setLength(i, json_number_value(j));
+		Longhand::Lane& lane = module->lanes[i];
+		double beats = json_number_value(json_object_get(root, "beats"));
+		bool free = json_boolean_value(json_object_get(root, "free")), wasFree = !lane.sync;
+		lane.sync = !free;
+		lane.syncWarning = 0.f;
+		lane.content = free ? clampBeats(json_number_value(json_object_get(root, "content")), 0.0, MAX_UNITS) : 0.0;
+		if (free && lane.content <= 0.0) {
+			module->params[Longhand::LENGTH_PARAM + i].setValue(0.f);
+			lane.exactBeats = 0.0;
+		}
+		else if (beats > 0.0) {
+			module->setLength(i, beats);
+		}
+		if (wasFree && !free)
+			module->freeLane(i, module->secondsPerBeat(), module->params[Longhand::SPEED_PARAM + i].getValue());
+		if (free || wasFree)
+			module->restartLane(i);
 		return true;
 	}
 
@@ -1596,7 +1676,7 @@ struct LonghandWidget : ModuleWidget {
 		appendMarkerSnap(menu, module);
 		menu->addChild(new MenuSeparator);
 		menu->addChild(createMenuLabel("Space: play or pause. S: stop. R: record."));
-		menu->addChild(createMenuLabel("Drag: draw. Click: play from there."));
+		menu->addChild(createMenuLabel("Drag: draw. Click: play from there. With SYNC off, turn up LENGTH first."));
 		menu->addChild(createMenuLabel("Bar above the screen: right-click to add a trigger input or child marker. Drag a marker to move it, right-click it to remove it."));
 		menu->addChild(createMenuLabel("Wheel: zoom time. Alt+wheel: zoom volts."));
 		menu->addChild(createMenuLabel("Shift+wheel or Shift+drag: move the view."));

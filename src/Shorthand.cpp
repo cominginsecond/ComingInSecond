@@ -1,5 +1,6 @@
 // A knob recorder: one LFO, recorded by turning a knob and played back in time with a clock.
 #include "house_style.hpp"
+#include "free_time.hpp"
 #include <atomic>
 
 
@@ -8,9 +9,14 @@ namespace shorthand {
 
 static const int POINTS_PER_BEAT = 192;
 static const int MAX_BEATS = 256;  // 64 bars of 4/4
-static const int MAX_POINTS = MAX_BEATS * POINTS_PER_BEAT;
+/** With SYNC off, time is counted in units of half a second instead of beats. There can be more of them. */
+static const int MAX_POINTS = MAX_UNITS * POINTS_PER_BEAT;
+/** Patches never hold more points than this. A longer recording is saved with fewer per unit. */
+static const int MAX_SAVED_POINTS = MAX_BEATS * POINTS_PER_BEAT;
 static const int BEATS_PER_BAR = 4;
 static const float MAX_VOLTS = 10.f;
+/** The length on show, in units, when a recording starts from nothing. It doubles whenever it is reached. */
+static const double FIRST_UNITS = 8.0;
 /** The settings of RANGE, in volts. */
 static const int NUM_RANGES = 4;
 static const float RANGES[NUM_RANGES] = {1.f, 2.f, 5.f, 10.f};
@@ -114,7 +120,13 @@ struct Shorthand : Module {
 	// The settings in use, read from the knobs and switches. Some wait for a recording to finish.
 	int transport = PLAY;
 	bool sync = true;
-	bool bipolar = true;
+	/** With SYNC off: how much has been recorded, in units, or 0 if it is empty. LENGTH can play less of it,
+	and all the way down it plays all of it. */
+	double content = 0.0;
+	/** Turning SYNC on would clear the recording, so there is a warning first. Seconds left of it, 0 for
+	none, or -1 when it has run out. */
+	float syncWarning = 0.f;
+	bool bipolar = false;
 	int direction = FORWARD;
 	int range = 2;
 	bool countIn = false;
@@ -122,6 +134,8 @@ struct Shorthand : Module {
 	int countInBars = 1;
 	bool loopRec = false;
 	int pulsesPerBeat = 1;
+	/** How far the mouse wheel has zoomed the screen in on time and voltage, 0 to 1. Always 0 on the MetaModule. */
+	float zoom = 0.f, zoomVolts = 0.f;
 	/** The grid that the start of a recording snaps to, in beats, or 0. */
 	float recSnap = 0.f;
 
@@ -177,6 +191,12 @@ struct Shorthand : Module {
 	double recDistance = 0.0;  // beats travelled at the last point written
 	float recValue = 0.5f;     // smoothed record knob
 	float recLast = 0.5f;
+	/** Recording with LENGTH all the way down. It always goes forward and has no end, and LENGTH is set when
+	it is stopped. */
+	bool recFromZero = false;
+	double recBase = 0.0;      // how much there was before
+	double recEnd = 0.0;       // how far it has got, in units
+	int recTop = -1;           // the last point written past what there was
 	/** Master beats between which the play head is paused, for the count-in. */
 	double holdFrom = 0.0, holdUntil = 0.0;
 
@@ -187,16 +207,19 @@ struct Shorthand : Module {
 	std::atomic<uint32_t> take{1};
 	std::atomic<bool> haveTake{false};
 	std::atomic<bool> takeUndone{false};
-	/** Whether that was a standard shape, which is undone in the same way. */
-	std::atomic<bool> takeIsShape{false};
-	/** A standard shape can also change LENGTH and SPEED. */
+	/** Standard shapes, switching SYNC, and clearing are undone in the same way. */
+	enum TakeKind { RECORDING, SHAPE, SYNC_SWITCH, CLEARED };
+	std::atomic<int> takeKind{RECORDING};
+	/** What they can change besides the shape. */
 	struct Knobs {
 		float length, speed;
+		bool sync;
+		double content;
 	};
 	/** Where they go when it is undone, or done again. */
-	Knobs otherKnobs = {0.f, 0.f};
-	bool shapeMovedLength = false;
-	bool shapeMovedSpeed = false;
+	Knobs otherKnobs = {0.f, 0.f, true, 0.0};
+	bool takeMovedLength = false;
+	bool takeMovedSpeed = false;
 
 	// Count-in click.
 	int64_t lastClickBeat = -1;
@@ -222,10 +245,19 @@ struct Shorthand : Module {
 	};
 	struct LengthQuantity : ParamQuantity {
 		std::string getDisplayValueString() override {
+			Shorthand* m = static_cast<Shorthand*>(module);
+			if (m && !m->sync)
+				return getValue() <= NO_LENGTH_KNOB ? m->lengthText() : timeText(knobToUnits(getValue()));
 			return beatsText(knobToBeats(getValue()));
 		}
-		/** Accepts "3 beats"; a plain number is bars. */
+		/** Accepts "3 beats"; a plain number is bars. With SYNC off, 1:23.456, or a number of seconds. */
 		void setDisplayValueString(std::string s) override {
+			Shorthand* m = static_cast<Shorthand*>(module);
+			if (m && !m->sync) {
+				double units = unitsFromText(s);
+				setValue(units > 0.0 ? unitsToKnob(units) : 0.f);
+				return;
+			}
 			float v = std::atof(s.c_str());
 			if (s.find("beat") == std::string::npos)
 				v *= BEATS_PER_BAR;
@@ -252,7 +284,7 @@ struct Shorthand : Module {
 		configSwitch(SYNC_PARAM, 0.f, 1.f, 1.f, "Sync to the clock", {"Off", "On"});
 		configSwitch(DIR_PARAM, 0.f, NUM_DIRECTIONS - 1, 0.f, "Direction", {"Forward", "Backward", "Back and forth"});
 		configParam<LengthQuantity>(LENGTH_PARAM, 0.f, 8.f, 4.f, "Length");
-		configSwitch(POLARITY_PARAM, 0.f, 1.f, 1.f, "Polarity", {"Unipolar", "Bipolar"});
+		configSwitch(POLARITY_PARAM, 0.f, 1.f, 0.f, "Polarity", {"Unipolar", "Bipolar"});
 		configSwitch(RANGE_PARAM, 0.f, NUM_RANGES - 1, 2.f, "Range", {"1 V", "2 V", "5 V", "10 V"});
 		configSwitch(COUNT_IN_PARAM, 0.f, 1.f, 0.f, "Count-in before recording", {"Off", "On"})->randomizeEnabled = false;
 		configSwitch(LOOP_REC_PARAM, 0.f, 1.f, 0.f, "Keep recording round the loop", {"Off", "On"})->randomizeEnabled = false;
@@ -270,8 +302,12 @@ struct Shorthand : Module {
 	void onReset(const ResetEvent& e) override {
 		Module::onReset(e);
 		pulsesPerBeat = 1;
+		zoom = zoomVolts = 0.f;
 		recSnap = 0.f;
 		countInBars = 1;
+		recState = REC_OFF;
+		recFromZero = false;
+		content = 0.0;
 		setPoints(std::vector<float>(MAX_POINTS, 0.f));
 		loadSettings();
 		restart();
@@ -299,8 +335,43 @@ struct Shorthand : Module {
 		loopRec = params[LOOP_REC_PARAM].getValue() > 0.5f;
 		setOctaves(knobOctaves());
 		lengthKnob = params[LENGTH_PARAM].getValue();
-		length = knobToBeats(lengthKnob);
+		length = lengthAt(lengthKnob);
+		syncWarning = 0.f;
 		remeasure();
+	}
+
+	/** Whether LENGTH is all the way down, which only means something with SYNC off. */
+	bool noLength() {
+		return !sync && params[LENGTH_PARAM].getValue() <= NO_LENGTH_KNOB;
+	}
+
+	/** Whether there is nothing to play, and no length set either. */
+	bool isEmpty() {
+		return noLength() && content <= 0.0;
+	}
+
+	/** The length for a LENGTH knob position. All the way down, that is all there is. An empty one still needs
+	some length to be worked out with. */
+	double lengthAt(float knob) {
+		if (sync)
+			return knobToBeats(knob);
+		double units = knobToUnits(knob);
+		return units > 0.0 ? units : std::max(content, 1.0 / POINTS_PER_BEAT);
+	}
+
+	/** Sets a length with SYNC off, and turns the knob to match. */
+	void setFreeLength(double units) {
+		length = roundUnits(units);
+		lengthKnob = unitsToKnob(length);
+		params[LENGTH_PARAM].setValue(lengthKnob);
+	}
+
+	std::string lengthText() {
+		if (sync)
+			return beatsText(length);
+		if (recFromZero && recState == REC_ON)
+			return timeText(std::max(recBase, recEnd));
+		return isEmpty() ? "no length" : timeText(length);
 	}
 
 	/** The speed set by the knob, as a power of 2. When synced it moves in whole steps: /16, /8 ... x16. */
@@ -327,7 +398,7 @@ struct Shorthand : Module {
 	float detented(int param, float x) const {
 		switch (param) {
 			case SPEED_PARAM: return speedDetent(x);
-			case LENGTH_PARAM: return lengthDetent(x);
+			case LENGTH_PARAM: return sync ? lengthDetent(x) : x <= NO_LENGTH_KNOB ? 0.f : x;
 			case BPM_PARAM: return std::round(x);
 			default: return x;
 		}
@@ -388,13 +459,12 @@ struct Shorthand : Module {
 		loopRec = readStep(LOOP_REC_PARAM, loopRec);
 		if (recState != REC_ON) {
 			bool newSync = readStep(SYNC_PARAM, sync);
-			if (newSync != sync) {
-				// Leaving the clock carries on from the same place; joining it lines up with beat 1.
-				travelled = distance();
-				origin = 0.0;
-				sync = newSync;
-				setOctaves(knobOctaves());
-			}
+			if (newSync == sync)
+				syncWarning = 0.f;
+			else if (newSync && content > 0.0 && syncWarning == 0.f)
+				syncWarning = SYNC_WARNING_SECONDS;
+			else if (!newSync || content <= 0.0 || syncWarning < 0.f)
+				switchSync();
 			int newDirection = readStep(DIR_PARAM, direction);
 			if (newDirection != direction) {
 				// Turn round on the spot, from wherever the play head is.
@@ -412,6 +482,86 @@ struct Shorthand : Module {
 		}
 		lights[PLAY_LIGHT].setBrightness(running && recState == REC_OFF ? 1.f : 0.f);
 		lights[REC_LIGHT].setBrightness(recState != REC_OFF ? 1.f : 0.f);
+	}
+
+	// ---- SYNC -----------------------------------------------------------------------------------
+
+	/** How long a beat is now, from CLOCK or the BPM knob. */
+	double secondsPerBeat() {
+		return wasClocked ? (double) pulsePeriod * pulsesPerBeat : 60.0 / bpm();
+	}
+
+	/** Takes beats as time, so that it goes on playing the same. An empty one is left without a length. beats is
+	the length it had, and x the speed it is playing at. The old shape is left in `replaced`. */
+	void setFree(double beatSeconds, double beats, float x) {
+		double d = distance(), ratio = beatSeconds / SECONDS_PER_UNIT;
+		std::copy(points.begin(), points.end(), replaced.begin());
+		bool blank = std::all_of(points.begin(), points.end(), [](float v) { return v == 0.f; });
+		sync = false;
+		origin = 0.0;
+		if (blank) {
+			content = travelled = 0.0;
+			params[LENGTH_PARAM].setValue(0.f);
+			lengthKnob = 0.f;
+			length = lengthAt(0.f);
+		}
+		else {
+			// Too long for the time there is: store it faster, and play it slower.
+			while (beats * ratio > MAX_UNITS && x >= 1.f - MAX_SPEED_OCTAVES) {
+				ratio /= 2.0;
+				x -= 1.f;
+			}
+			int oldCount = countOf(beats), count = countOf(std::min(beats * ratio, (double) MAX_UNITS));
+			for (int k = 0; k < MAX_POINTS; k++) {
+				double at = k / ratio;
+				int a = (int) (at + 1e-9);
+				int b = a + 1;
+				// The last point leads back to the first, except when bouncing off the end.
+				if (k < count) {
+					a = std::min(a, oldCount - 1);
+					b = a + 1 < oldCount ? a + 1 : direction == BACK_AND_FORTH ? a : 0;
+				}
+				points[k] = b < MAX_POINTS ? crossfade(replaced[a], replaced[b], clamp((float) (at - a), 0.f, 1.f)) : 0.f;
+			}
+			setFreeLength(beats * ratio);
+			content = length;
+			travelled = d * ratio;
+		}
+		params[SPEED_PARAM].setValue(x);
+		setOctaves(x);
+		remeasure();
+	}
+
+	/** Does what the SYNC switch says. Beats and time have too little in common to keep what was recorded, so
+	turning it on clears it. Undone like a recording. */
+	void switchSync() {
+		endRecording();
+		holdFrom = holdUntil = 0.0;
+		syncWarning = 0.f;
+		haveTake = false;
+		otherKnobs = knobs();
+		takeMovedLength = takeMovedSpeed = true;
+		if (sync) {
+			setFree(secondsPerBeat(), length, knobOctaves());
+		}
+		else {
+			std::copy(points.begin(), points.end(), replaced.begin());
+			std::fill(points.begin(), points.end(), 0.f);
+			content = 0.0;
+			sync = true;
+			lengthKnob = paramQuantities[LENGTH_PARAM]->defaultValue;
+			params[LENGTH_PARAM].setValue(lengthKnob);
+			length = lengthAt(lengthKnob);
+			setOctaves(knobOctaves());
+			// In line with beat 1.
+			origin = travelled = 0.0;
+			remeasure();
+		}
+		std::fill(marks.begin(), marks.end(), take + 1);
+		takeUndone = false;
+		takeKind = SYNC_SWITCH;
+		take++;
+		haveTake = true;
 	}
 
 	// ---- Volts ----------------------------------------------------------------------------------
@@ -518,11 +668,12 @@ struct Shorthand : Module {
 	/** Takes up a new length without moving the play head, if it still fits. Otherwise it wraps round. */
 	void followLength() {
 		float knob = params[LENGTH_PARAM].getValue();
-		if (knob == lengthKnob)
+		// A recording that is setting the length isn't held to the knob.
+		if (knob == lengthKnob || (recFromZero && recState == REC_ON))
 			return;
 		lengthKnob = knob;
 		double old = length;
-		double beats = knobToBeats(knob);
+		double beats = lengthAt(knob);
 		if (beats == old)
 			return;
 		length = beats;
@@ -690,6 +841,16 @@ struct Shorthand : Module {
 			setDistance(startDistance);
 		}
 		start();
+		if (!sync) {
+			// There are no beats to count in or to wait for.
+			counting = false;
+			recStart = countFrom = master;
+			holdFrom = holdUntil = 0.0;
+			sinceStart = 1e6f;
+			followLength();
+			beginRecording();
+			return;
+		}
 		double now = awaitPulse ? (double) pulse / pulsesPerBeat : master;
 		// Set back to where it was while the clock ran on: it has to wait there.
 		bool pinned = justStarted && wasClocked;
@@ -741,14 +902,38 @@ struct Shorthand : Module {
 	}
 
 	void beginRecording() {
+		syncWarning = 0.f;
+		otherKnobs = knobs();
+		recFromZero = takeMovedLength = noLength();
+		takeMovedSpeed = false;
+		if (recFromZero) {
+			// From the same place, but forward. Waiting at the start, backward is at the end of the shape.
+			travelled = content > 0.0 && travelled != 0.0 ? foldPosition(travelled, length, direction) : 0.0;
+			direction = FORWARD;
+			recBase = content;
+			recEnd = 0.0;
+			recTop = -1;
+			length = std::max(content, FIRST_UNITS);
+		}
 		recState = REC_ON;
 		take++;
 		takeUndone = false;
-		takeIsShape = false;
+		takeKind = RECORDING;
 		haveTake = true;
 		recValue = recLast = params[RECORD_KNOB_PARAM].getValue();
 		// The sample that reaches recStart has already gone a little past it.
 		startPass(sync ? (recStart - origin) * speed : travelled);
+	}
+
+	/** Recording with LENGTH all the way down: makes room as the play head reaches the end. */
+	void grow() {
+		recEnd = std::max(recEnd, std::min(travelled, (double) MAX_UNITS));
+		if (travelled < length - 1e-9)
+			return;
+		if (length >= MAX_UNITS)
+			finishRecording();
+		else
+			length = std::min(2.0 * length, (double) MAX_UNITS);
 	}
 
 	void writePoint(int k, float volts) {
@@ -772,12 +957,14 @@ struct Shorthand : Module {
 			from = (int64_t) std::ceil(recDistance * POINTS_PER_BEAT - 1e-6) - 1;
 		int64_t to = (int64_t) std::floor(d * POINTS_PER_BEAT + 1e-6);
 		int count = countOf(length);
-		for (int64_t n = from + 1; n <= to && (loopRec || recPointsLeft > 0); n++) {
+		for (int64_t n = from + 1; n <= to && (loopRec || recFromZero || recPointsLeft > 0); n++) {
 			double p = foldPosition((double) n / POINTS_PER_BEAT, length, direction);
 			int k = std::max((int) std::floor(p * POINTS_PER_BEAT + 1e-6), 0);
 			if (k >= count)
 				k = direction == BACK_AND_FORTH ? count - 1 : 0;
 			writePoint(k, heightToVolts(crossfade(recLast, recValue, float(n - from) / (to - from))));
+			if (recFromZero && k >= recBase * POINTS_PER_BEAT)
+				recTop = std::max(recTop, k);
 			recPointsLeft--;
 			recFirst = false;
 		}
@@ -785,13 +972,29 @@ struct Shorthand : Module {
 			recLast = recValue;
 		recDistance = d;
 		recPos += step;
-		if (recPos >= recBeats - 1e-9 && !loopRec)
+		if (recPos >= recBeats - 1e-9 && !loopRec && !recFromZero)
 			finishRecording();
 	}
 
 	/** It was playing all along, so it just carries on. */
 	void finishRecording() {
 		recState = REC_OFF;
+		if (recFromZero) {
+			double p = travelled;
+			setFreeLength(std::max(recBase, recEnd));
+			// Rounding the length can leave a gap: hold the last value.
+			if (recTop >= 0)
+				for (int k = recTop + 1; k < countOf(length); k++)
+					writePoint(k, points[recTop]);
+			content = length;
+			recFromZero = false;
+			// Play on from here, in the direction that is set.
+			p = std::min(p, length);
+			direction = clamp((int) std::round(params[DIR_PARAM].getValue()), 0, NUM_DIRECTIONS - 1);
+			setDistance(direction == BACKWARD ? length - p : p);
+		}
+		if (!sync)
+			content = std::max(content, length);
 		remeasure();
 	}
 
@@ -811,11 +1014,9 @@ struct Shorthand : Module {
 		for (int k = 0; k < MAX_POINTS; k++)
 			if (marks[k] == take)
 				std::swap(points[k], replaced[k]);
-		if (takeIsShape) {
-			Knobs now = knobs();
-			setKnobs({shapeMovedLength ? otherKnobs.length : now.length, shapeMovedSpeed ? otherKnobs.speed : now.speed});
-			otherKnobs = now;
-		}
+		Knobs now = knobs();
+		setKnobs(keepUnmoved(otherKnobs, takeMovedLength, takeMovedSpeed));
+		otherKnobs = now;
 		takeUndone = !takeUndone;
 		remeasure();
 	}
@@ -844,12 +1045,36 @@ struct Shorthand : Module {
 	}
 
 	Knobs knobs() {
-		return {params[LENGTH_PARAM].getValue(), params[SPEED_PARAM].getValue()};
+		return {params[LENGTH_PARAM].getValue(), params[SPEED_PARAM].getValue(), sync, content};
+	}
+
+	/** Knob positions to go back to, leaving LENGTH or SPEED where it is now if the take didn't move it. */
+	Knobs keepUnmoved(Knobs k, bool movedLength, bool movedSpeed) {
+		if (!movedLength)
+			k.length = params[LENGTH_PARAM].getValue();
+		if (!movedSpeed)
+			k.speed = params[SPEED_PARAM].getValue();
+		return k;
 	}
 
 	void setKnobs(const Knobs& k) {
 		params[LENGTH_PARAM].setValue(k.length);
 		params[SPEED_PARAM].setValue(k.speed);
+		content = k.content;
+		syncWarning = 0.f;
+		if (k.sync != sync) {
+			sync = k.sync;
+			params[SYNC_PARAM].setValue(sync);
+			lengthKnob = k.length;
+			length = lengthAt(lengthKnob);
+			setOctaves(knobOctaves());
+			travelled = 0.0;
+			origin = master;
+		}
+		else if (!sync) {
+			// What there is to play may have changed, without the knob moving.
+			lengthKnob = NAN;
+		}
 	}
 
 	/** Replaces the recording with a standard shape that fills RANGE, one cycle every so many beats.
@@ -857,11 +1082,12 @@ struct Shorthand : Module {
 	void setStandardShape(int shape, double cycleBeats) {
 		endRecording();
 		otherKnobs = knobs();
-		double old = knobToBeats(otherKnobs.length);
-		double beats = std::min(std::ceil(old / cycleBeats - 1e-6) * cycleBeats, (double) MAX_BEATS);
-		shapeMovedLength = beats != old;
-		shapeMovedSpeed = otherKnobs.speed != 0.f;
-		setKnobs({shapeMovedLength ? (float) std::log2(beats) : otherKnobs.length, 0.f});
+		double old = noLength() ? cycleBeats : lengthAt(otherKnobs.length);
+		double beats = std::min(std::ceil(old / cycleBeats - 1e-6) * cycleBeats, (double) (sync ? MAX_BEATS : MAX_UNITS));
+		takeMovedLength = noLength() || beats != old;
+		takeMovedSpeed = otherKnobs.speed != 0.f;
+		float knob = sync ? (float) std::log2(beats) : unitsToKnob(beats);
+		setKnobs({takeMovedLength ? knob : otherKnobs.length, 0.f, sync, sync ? 0.0 : beats});
 		replaced = points;
 		take++;
 		std::fill(marks.begin(), marks.end(), take.load());
@@ -869,7 +1095,27 @@ struct Shorthand : Module {
 		for (int k = 0; k < MAX_POINTS; k++)
 			points[k] = k < n ? heightToVolts(standardHeight(shape, k, n)) : points[k - n];
 		takeUndone = false;
-		takeIsShape = true;
+		takeKind = SHAPE;
+		haveTake = true;
+		remeasure();
+	}
+
+	/** Back to a flat line at 0 V. With SYNC off, LENGTH goes all the way down too, ready for a new recording.
+	Undone like a recording. */
+	void clear() {
+		bool blank = std::all_of(points.begin(), points.end(), [](float v) { return v == 0.f; });
+		if (recState == REC_ON || (blank && content <= 0.0))
+			return;
+		otherKnobs = knobs();
+		takeMovedLength = !sync;
+		takeMovedSpeed = false;
+		replaced = points;
+		take++;
+		std::fill(marks.begin(), marks.end(), take.load());
+		std::fill(points.begin(), points.end(), 0.f);
+		setKnobs({sync ? otherKnobs.length : 0.f, otherKnobs.speed, sync, 0.0});
+		takeUndone = false;
+		takeKind = CLEARED;
 		haveTake = true;
 		remeasure();
 	}
@@ -925,6 +1171,11 @@ struct Shorthand : Module {
 
 	void process(const ProcessArgs& args) override {
 		float dt = args.sampleTime;
+		if (syncWarning > 0.f) {
+			syncWarning -= dt;
+			if (syncWarning <= 0.f)
+				syncWarning = -1.f;
+		}
 		if (settingsDivider.process())
 			readSettings();
 		if (recTrigger.process(inputs[REC_INPUT].getVoltage(), 0.1f, 1.f)) {
@@ -945,10 +1196,12 @@ struct Shorthand : Module {
 		outputs[CLICK_OUTPUT].setVoltage(processClick(dt));
 
 		followSpeedKnob(before);
-		double freeStep = dt * bpm() / 60.0 * speed;
+		double freeStep = dt / SECONDS_PER_UNIT * speed;
 		bool moving = running && !held();
 		if (moving && !sync)
 			travelled += freeStep;
+		if (moving && recFromZero && recState == REC_ON)
+			grow();
 		followLength();
 		float volts;
 		if (recState == REC_ON) {
@@ -975,35 +1228,55 @@ struct Shorthand : Module {
 
 	/** Voltages are 16-bit, -10 to 10 V, base64-encoded, up to the last one that isn't 0 V. */
 	json_t* dataToJson() override {
-		int count = MAX_POINTS;
+		// Every second or third point of a very long recording.
+		int every = sync ? 1 : (countOf(std::max(content, length)) + MAX_SAVED_POINTS - 1) / MAX_SAVED_POINTS;
+		int count = std::min(MAX_POINTS, MAX_SAVED_POINTS * every);
 		while (count > 0 && points[count - 1] == 0.f)
 			count--;
+		count = (count + every - 1) / every;
 		std::vector<uint8_t> bytes(count * 2);
 		for (int k = 0; k < count; k++) {
 			// 65534 is even, so 0 V is stored exactly.
-			int v = (int) std::round(clamp(points[k] / MAX_VOLTS, -1.f, 1.f) * 32767.f) + 32767;
+			int v = (int) std::round(clamp(points[k * every] / MAX_VOLTS, -1.f, 1.f) * 32767.f) + 32767;
 			bytes[2 * k] = v & 0xff;
 			bytes[2 * k + 1] = v >> 8;
 		}
 		json_t* root = json_object();
-		json_object_set_new(root, "pointsPerBeat", json_integer(POINTS_PER_BEAT));
+		json_object_set_new(root, "pointsPerBeat", json_integer(POINTS_PER_BEAT / every));
+		if (!sync) {
+			// Its beats are units of half a second.
+			json_object_set_new(root, "free", json_true());
+			json_object_set_new(root, "content", json_real(content));
+		}
 		json_object_set_new(root, "volts", json_string(string::toBase64(bytes).c_str()));
 		json_object_set_new(root, "pulsesPerBeat", json_integer(pulsesPerBeat));
 		json_object_set_new(root, "countInBars", json_integer(countInBars));
 		json_object_set_new(root, "recSnap", json_real(recSnap));
+		if (zoom > 0.f)
+			json_object_set_new(root, "zoom", json_real(zoom));
+		if (zoomVolts > 0.f)
+			json_object_set_new(root, "zoomVolts", json_real(zoomVolts));
 		return root;
 	}
 
 	void dataFromJson(json_t* root) override {
 		recState = REC_OFF;
+		recFromZero = false;
 		json_t* voltsJ = json_object_get(root, "volts");
-		if (json_is_string(voltsJ) && json_integer_value(json_object_get(root, "pointsPerBeat")) == POINTS_PER_BEAT) {
+		int rate = json_integer_value(json_object_get(root, "pointsPerBeat"));
+		if (json_is_string(voltsJ) && rate > 0 && POINTS_PER_BEAT % rate == 0) {
+			int every = POINTS_PER_BEAT / rate;
 			try {
 				std::vector<uint8_t> bytes = string::fromBase64(json_string_value(voltsJ));
 				std::vector<float> v(MAX_POINTS, 0.f);
-				int count = std::min((int) bytes.size() / 2, MAX_POINTS);
+				int count = std::min((int) bytes.size() / 2, (MAX_POINTS + every - 1) / every);
 				for (int k = 0; k < count; k++)
-					v[k] = (std::min(bytes[2 * k] | (bytes[2 * k + 1] << 8), 65534) - 32767) / 32767.f * MAX_VOLTS;
+					v[k * every] = (std::min(bytes[2 * k] | (bytes[2 * k + 1] << 8), 65534) - 32767) / 32767.f * MAX_VOLTS;
+				// Fill in the points that weren't saved.
+				for (int k = 0; k < count * every && k < MAX_POINTS; k++) {
+					int a = k - k % every, b = a + every < count * every && a + every < MAX_POINTS ? a + every : a;
+					v[k] = crossfade(v[a], v[b], float(k - a) / every);
+				}
 				setPoints(v);
 			}
 			catch (std::exception& e) {
@@ -1014,8 +1287,20 @@ struct Shorthand : Module {
 			pulsesPerBeat = clamp((int) json_integer_value(j), 1, 96);
 		countInBars = json_integer_value(json_object_get(root, "countInBars")) == 2 ? 2 : 1;
 		recSnap = snapFromJson(json_object_get(root, "recSnap"));
+#ifndef METAMODULE
+		zoom = clamp((float) json_number_value(json_object_get(root, "zoom")), 0.f, 1.f);
+		zoomVolts = clamp((float) json_number_value(json_object_get(root, "zoomVolts")), 0.f, 1.f);
+#endif
 		// Params load first, so the knobs are already where they were saved. One left at REC plays.
+		bool free = json_boolean_value(json_object_get(root, "free"));
+		content = free ? std::max(0.0, std::min(json_number_value(json_object_get(root, "content")), (double) MAX_UNITS)) : 0.0;
+		// It may have been saved during the warning, with the switch on already.
+		if (free)
+			params[SYNC_PARAM].setValue(0.f);
 		loadSettings();
+		// Patches from before this had beats with SYNC off too, always from the BPM knob.
+		if (!sync && !free)
+			setFree(60.0 / bpm(), knobToBeats(params[LENGTH_PARAM].getValue()), params[SPEED_PARAM].getValue());
 		restart();
 	}
 };
@@ -1053,6 +1338,7 @@ static const char* letterLines(char c) {
 		case 'E': return "40000646 0333";
 		case 'F': return "400006 0333";
 		case 'G': return "41301001051636454323";
+		case 'H': return "0006 4046 0343";
 		case 'I': return "0006";
 		case 'K': return "0006 4004 1346";
 		case 'L': return "000646";
@@ -1069,6 +1355,7 @@ static const char* letterLines(char c) {
 		case '+': return "0343 2125";
 		case '-': return "0333";
 		case '.': return "0506";
+		case ':': return "0102 0405";
 		default: return "";
 	}
 }
@@ -1153,11 +1440,178 @@ struct Screen : TransparentWidget {
 	float yOf(float height) {
 		float plot = box.size.y - strip;
 		// A little room above and below, so the line isn't cut in half at the edges.
-		return strip + 2.f + (plot - 4.f) * (1.f - height);
+		return strip + 2.f + (plot - 4.f) * (1.f - (height - viewBottom()) / viewHeight());
 	}
 
 	double beats() {
 		return module ? module->length : 16.0;
+	}
+
+	// ---- Zooming in, as in Longhand -----------------------------------------------------------------
+
+	static constexpr float WHEEL_ZOOM = 0.0012f;
+	/** Zooming in on time stops when this many points fill the screen. */
+	static constexpr float MIN_VISIBLE_POINTS = 24.f;
+	/** Where the part on show starts, as a fraction of the length. */
+	double viewStart = 0.0;
+	double lastCursor = -1.0;
+	/** Middle of the screen when zoomed in on voltage. */
+	float viewCenter = 0.5f;
+	bool panning = false;
+
+	/** The fraction of the length on show. */
+	double viewWidth() {
+		if (!module || module->zoom <= 0.f)
+			return 1.0;
+		double narrowest = std::min(1.0, MIN_VISIBLE_POINTS / (beats() * POINTS_PER_BEAT));
+		return std::max(narrowest, std::pow(1024.0, -(double) module->zoom));
+	}
+
+	/** The fraction of the height on show. */
+	float viewHeight() {
+		return module ? std::pow(32.f, -module->zoomVolts) : 1.f;
+	}
+
+	float viewCenterClamped(float center) {
+		float h = viewHeight() / 2.f;
+		return clamp(center, h, 1.f - h);
+	}
+
+	float viewBottom() {
+		return viewCenterClamped(viewCenter) - viewHeight() / 2.f;
+	}
+
+	/** Where the playback position is, as a fraction of the length. */
+	double cursor() {
+		return std::max(0.0, std::min(module->position / module->length, 1.0));
+	}
+
+	void setViewStart(double start) {
+		viewStart = std::max(0.0, std::min(start, 1.0 - viewWidth()));
+	}
+
+	/** Zooms in on time around x, which stays where it is on the screen. */
+	void zoomTime(float amount, float x) {
+		double fraction = clamp(x / box.size.x, 0.f, 1.f);
+		double under = viewStart + fraction * viewWidth();
+		module->zoom = clamp(module->zoom + amount, 0.f, 1.f);
+		setViewStart(under - fraction * viewWidth());
+	}
+
+	/** Zooms in on voltage around y, which stays where it is on the screen. */
+	void zoomVolts(float amount, float y) {
+		float fraction = clamp((yOf(viewBottom()) - y) / (yOf(viewBottom()) - yOf(viewBottom() + viewHeight())), 0.f, 1.f);
+		float under = viewBottom() + fraction * viewHeight();
+		module->zoomVolts = clamp(module->zoomVolts + amount, 0.f, 1.f);
+		viewCenter = viewCenterClamped(under + (0.5f - fraction) * viewHeight());
+	}
+
+	/** Moves the view by a fraction of the screen's width. */
+	void scrollTime(double screens) {
+		setViewStart(viewStart + screens * viewWidth());
+	}
+
+	/** The view follows the playback position while it moves. When it doesn't, it can be scrolled away from. */
+	void step() override {
+		TransparentWidget::step();
+		if (!module)
+			return;
+		double at = cursor(), width = viewWidth(), start = viewStart;
+		// Keep it in the middle half, so that there is always something to see ahead of it.
+		if (lastCursor >= 0.0 && at != lastCursor)
+			start = std::max(at - 0.75 * width, std::min(start, at - 0.25 * width));
+		lastCursor = at;
+		setViewStart(start);
+	}
+
+#ifndef METAMODULE
+	void onHoverScroll(const HoverScrollEvent& e) override {
+		if (!module)
+			return;
+		int mods = APP->window->getMods() & RACK_MOD_MASK;
+		float wheel = e.scrollDelta.y;
+		// Some systems turn Shift+wheel into sideways scrolling.
+		if (mods == GLFW_MOD_SHIFT)
+			scrollTime(-(wheel != 0.f ? wheel : e.scrollDelta.x) / 500.0);
+		else if (mods == GLFW_MOD_ALT)
+			zoomVolts(wheel * WHEEL_ZOOM, e.pos.y);
+		else if (mods == 0)
+			zoomTime(wheel * WHEEL_ZOOM, e.pos.x);
+		else
+			return;
+		e.consume(this);
+	}
+
+	void onDragMove(const DragMoveEvent& e) override {
+		if (!module || !panning)
+			return;
+		Vec delta = e.mouseDelta.div(getAbsoluteZoom());
+		scrollTime(-delta.x / box.size.x);
+		viewCenter = viewCenterClamped(viewCenter + delta.y / (box.size.y - strip) * viewHeight());
+	}
+
+	void onDragEnd(const DragEndEvent& e) override {
+		panning = false;
+	}
+#endif
+
+	/** The voltage lines when zoomed in on voltage, finer the closer it is. */
+	void drawZoomedVolts(NVGcontext* vg) {
+		float bottom = viewBottom(), height = viewHeight();
+		int divisions = 4;
+		while (divisions * height < 3.9f)
+			divisions *= 2;
+		bool bipolar = module->bipolar;
+		for (int k = (int) std::ceil(bottom * divisions - 1e-4f); k <= (bottom + height) * divisions + 1e-4f; k++) {
+			float h = float(k) / divisions, y = yOf(h);
+			bool zero = bipolar && 2 * k == divisions;
+			line(vg, 0, y, box.size.x, y, zero ? nvgRGB(0xbb, 0xbb, 0xbb) : nvgRGB(0x2a, 0x2a, 0x2a), 0.9f);
+			float volts = module->heightToVolts(h);
+			if (std::fabs(volts) < 0.0005f)
+				volts = 0.f;
+			text(vg, box.size.x - 4.f, clamp(y - 6.f, strip + 8.f, box.size.y - 8.f), string::f(volts > 0.f ? "+%.3g" : "%.3g", volts), 11.f, nvgRGB(0x99, 0x99, 0x99), NVG_ALIGN_RIGHT);
+		}
+	}
+
+	/** The beat lines when zoomed in: the finest division that isn't too crowded. */
+	void drawZoomedGrid(NVGcontext* vg, double width) {
+		double first = viewStart * beats(), shown = width * beats();
+		static const double STEPS[] = {1.0 / 16, 1.0 / 4, 1, 4, 16, 64};
+		double step = 64;
+		for (double s : STEPS) {
+			if (s / shown * box.size.x >= 12.0) {
+				step = s;
+				break;
+			}
+		}
+		for (int k = (int) std::ceil(first / step - 1e-9); k * step <= first + shown && k * step < beats() - 1e-9; k++) {
+			double beat = k * step;
+			float x = (beat - first) / shown * box.size.x;
+			bool bar = std::fmod(beat, BEATS_PER_BAR) < 1e-9;
+			bool whole = std::fmod(beat, 1.0) < 1e-9;
+			unsigned char c = bar ? 0x66 : whole ? 0x3a : 0x24;
+			line(vg, x, strip, x, box.size.y, nvgRGB(c, c, c), bar ? 1.f : 0.8f);
+			// Number the bars, and the beats too once there is room.
+			bool label = (bar && std::max(step, 4.0) / shown * box.size.x >= 32.0) || (whole && 1.0 / shown * box.size.x >= 48.0);
+			if (label && x < box.size.x - 52.f) {
+				int b = (int) std::round(beat);
+				std::string s = bar ? string::f("%d", b / BEATS_PER_BAR + 1) : string::f("%d.%d", b / BEATS_PER_BAR + 1, b % BEATS_PER_BAR + 1);
+				text(vg, x + 4.f, box.size.y - 10.f, s, 14.f, nvgRGB(0x99, 0x99, 0x99), NVG_ALIGN_LEFT);
+			}
+		}
+	}
+
+	/** Under the status line when zoomed in: which part of the length is on show. */
+	void drawViewBar(NVGcontext* vg) {
+		double width = viewWidth();
+		if (width >= 1.0)
+			return;
+		float w = std::max((float) width * box.size.x, 8.f);
+		float x = viewStart / (1.0 - width) * (box.size.x - w);
+		nvgBeginPath(vg);
+		nvgRect(vg, x, strip - 2.5f, w, 2.5f);
+		nvgFillColor(vg, nvgRGB(0x88, 0x88, 0x88));
+		nvgFill(vg);
 	}
 
 	static float demoHeight(float p) {
@@ -1167,6 +1621,9 @@ struct Screen : TransparentWidget {
 
 	void drawGrid(NVGcontext* vg) {
 		const NVGcolor faint = nvgRGB(0x2a, 0x2a, 0x2a), label = nvgRGB(0x99, 0x99, 0x99);
+		double width = viewWidth();
+		if (width < 1.0 && module->sync)
+			drawZoomedGrid(vg, width);
 		int n = (int) std::round(beats());
 		float perBeat = box.size.x / n;
 		// Bars are numbered, with some left out when there are too many. A bar or less numbers its beats.
@@ -1176,6 +1633,8 @@ struct Screen : TransparentWidget {
 		bool single = n <= BEATS_PER_BAR;
 		for (int b = 0; b < n; b++) {
 			bool bar = b % every == 0;
+			if (width < 1.0 || (module && !module->sync))
+				break;
 			if (b > 0 && (bar || perBeat > 12.f || (b % BEATS_PER_BAR == 0 && perBeat * BEATS_PER_BAR > 12.f)))
 				line(vg, b * perBeat, strip, b * perBeat, box.size.y, bar ? nvgRGB(0x66, 0x66, 0x66) : faint, bar ? 1.f : 0.8f);
 			if (bar || single) {
@@ -1183,7 +1642,11 @@ struct Screen : TransparentWidget {
 				text(vg, b * perBeat + 4.f, box.size.y - 10.f, s, 14.f, label, NVG_ALIGN_LEFT);
 			}
 		}
-		bool bipolar = !module || module->bipolar;
+		if (viewHeight() < 1.f) {
+			drawZoomedVolts(vg);
+			return;
+		}
+		bool bipolar = module && module->bipolar;
 		for (int k = 1; k < 4; k++) {
 			bool zero = bipolar && k == 2;
 			line(vg, 0, yOf(k / 4.f), box.size.x, yOf(k / 4.f), zero ? nvgRGB(0xbb, 0xbb, 0xbb) : faint, 0.9f);
@@ -1198,7 +1661,23 @@ struct Screen : TransparentWidget {
 		// The MetaModule's screen has 0.63 pixels to each of Rack's. A point for every other one will do.
 		int columns = (int) (box.size.x * (SMALL_SCREEN ? 0.316f : 1.f));
 		int count = module ? module->countOf(module->length) : columns;
-		int steps = std::min(columns, count);
+		int steps = std::min(columns, count), firstStep = 0;
+		// Zoomed in, each step is a column of the part on show, or a single point once they are further apart.
+		double width = viewWidth(), first = 0.0, perStep = 1.0;
+		bool zoomed = width < 1.0, single = false;
+		if (zoomed) {
+			first = viewStart * module->length * POINTS_PER_BEAT;
+			double shown = width * module->length * POINTS_PER_BEAT;
+			single = shown <= columns;
+			perStep = single ? 1.0 : shown / columns;
+			firstStep = single ? std::max(0, (int) first - 1) : 0;
+			steps = single ? std::min(count, (int) std::ceil(first + shown) + 2) : columns;
+		}
+		float perPixel = zoomed ? width * module->length * POINTS_PER_BEAT / box.size.x : 1.f;
+		// Recording with no end, there is nothing yet past where it has got to.
+		int limit = count;
+		if (module && module->recFromZero && module->recState == Shorthand::REC_ON)
+			limit = std::max((int) std::ceil(module->recBase * POINTS_PER_BEAT - 1e-6), module->recTop + 1);
 		bool recording = module && module->recState == Shorthand::REC_ON;
 		uint32_t take = module ? module->take.load() : 0;
 		auto stroke = [&](bool red) {
@@ -1209,13 +1688,20 @@ struct Screen : TransparentWidget {
 			nvgStroke(vg);
 		};
 		bool red = false, started = false;
-		float y = 0.f;
-		for (int c = 0; c < steps; c++) {
+		float x = 0.f, y = 0.f;
+		for (int c = firstStep; c < steps; c++) {
 			// With several points per pixel, one for each column will do, unless there is a peak or a dip
 			// inside it. Then draw its lowest and highest, so that it isn't lost.
 			int a = (int) ((int64_t) c * count / steps), b = (int) ((int64_t) (c + 1) * count / steps);
-			float x = box.size.x * c / steps;
-			float first, last;
+			if (zoomed) {
+				a = single ? c : (int) (first + c * perStep);
+				b = single ? c + 1 : std::max(a + 1, (int) (first + (c + 1) * perStep));
+			}
+			if (a >= limit)
+				break;
+			b = std::min(b, limit);
+			x = !zoomed ? box.size.x * c / steps : single ? (c - first) / perPixel : box.size.x * c / steps;
+			float top, last;
 			bool peak = false, nowRed = false;
 			if (module) {
 				const std::vector<float>& points = module->points;
@@ -1234,28 +1720,31 @@ struct Screen : TransparentWidget {
 				}
 				bool rising = points[b - 1] >= points[a];
 				peak = lo < std::min(points[a], points[b - 1]) || hi > std::max(points[a], points[b - 1]);
-				first = yOf(module->voltsToHeight(!peak ? points[a] : rising ? lo : hi, gain));
-				last = !peak ? first : yOf(module->voltsToHeight(rising ? hi : lo, gain));
+				top = yOf(module->voltsToHeight(!peak ? points[a] : rising ? lo : hi, gain));
+				last = !peak ? top : yOf(module->voltsToHeight(rising ? hi : lo, gain));
 			}
 			else {
-				first = last = yOf(demoHeight(float(c) / steps));
+				top = last = yOf(demoHeight(float(c) / steps));
 			}
 			if (!started || nowRed != red) {
 				if (started)
 					stroke(red);
 				nvgBeginPath(vg);
-				nvgMoveTo(vg, x, first);
+				nvgMoveTo(vg, x, top);
 				started = true;
 				red = nowRed;
 			}
 			else {
-				nvgLineTo(vg, x, first);
+				nvgLineTo(vg, x, top);
 			}
 			if (peak)
 				nvgLineTo(vg, x + 0.5f * box.size.x / columns, last);
 			y = last;
 		}
-		nvgLineTo(vg, box.size.x, y);
+		if (!started)
+			return;
+		if (limit == count && x < box.size.x)
+			nvgLineTo(vg, box.size.x, y);
 		stroke(red);
 	}
 
@@ -1270,9 +1759,11 @@ struct Screen : TransparentWidget {
 	void drawPlayHead(NVGcontext* vg) {
 		float x = box.size.x * 0.31f, height = demoHeight(0.31f);
 		bool recording = false;
+		if (module && module->isEmpty() && module->recState != Shorthand::REC_ON)
+			return;
 		if (module) {
 			recording = module->recState == Shorthand::REC_ON;
-			x = box.size.x * clamp((float) (module->position / module->length), 0.f, 1.f);
+			x = box.size.x * (cursor() - viewStart) / viewWidth();
 			float volts = recording ? module->heightToVolts(module->recValue) : module->voltsAt(module->position);
 			height = module->voltsToHeight(volts, module->gain);
 		}
@@ -1283,6 +1774,60 @@ struct Screen : TransparentWidget {
 		nvgFillColor(vg, color);
 		nvgFill(vg);
 	}
+
+#ifndef METAMODULE
+	// CLEAR, left of the voltage label. The MetaModule's screen can't be clicked, so there it's in the menu.
+	bool clearHovered = false;
+
+	Rect clearRect() {
+		return Rect(Vec(box.size.x - 74.f, strip + 4.f), Vec(36.f, 14.f));
+	}
+
+	bool canClear() {
+		return module && module->recState != Shorthand::REC_ON;
+	}
+
+	void onHover(const HoverEvent& e) override {
+		clearHovered = canClear() && clearRect().contains(e.pos);
+		if (clearHovered)
+			e.consume(this);
+	}
+
+	void onLeave(const LeaveEvent& e) override {
+		clearHovered = false;
+	}
+
+	void onButton(const ButtonEvent& e) override {
+		if (e.button != GLFW_MOUSE_BUTTON_LEFT)
+			return;
+		if (!canClear() || !clearRect().contains(e.pos)) {
+			// Shift+drag moves the view.
+			if (module && e.action == GLFW_PRESS && (e.mods & RACK_MOD_MASK) == GLFW_MOD_SHIFT) {
+				panning = true;
+				e.consume(this);
+			}
+			return;
+		}
+		if (e.action == GLFW_PRESS)
+			module->clear();
+		e.consume(this);
+	}
+
+	void drawClearButton(NVGcontext* vg) {
+		if (module && !canClear())
+			return;
+		Rect r = clearRect();
+		nvgBeginPath(vg);
+		nvgRoundedRect(vg, r.pos.x, r.pos.y, r.size.x, r.size.y, 2.f);
+		nvgFillColor(vg, clearHovered ? nvgRGB(0xdd, 0xdd, 0xdd) : nvgRGB(0x22, 0x22, 0x22));
+		nvgFill(vg);
+		nvgStrokeColor(vg, nvgRGB(0x77, 0x77, 0x77));
+		nvgStrokeWidth(vg, 0.8f);
+		nvgStroke(vg);
+		Vec c = r.getCenter();
+		text(vg, c.x, c.y + 0.5f, "CLEAR", 10.f, clearHovered ? nvgRGB(0, 0, 0) : nvgRGB(0xc0, 0xc0, 0xc0), NVG_ALIGN_CENTER);
+	}
+#endif
 
 	void drawArrow(NVGcontext* vg, float x, float y, int direction, NVGcolor color) {
 		line(vg, x - 7.f, y, x + 7.f, y, color, 1.4f);
@@ -1304,6 +1849,10 @@ struct Screen : TransparentWidget {
 		if (module) {
 			int beat = clamp((int) module->position, 0, (int) module->length - 1);
 			std::string place = string::f(" %d.%d", beat / BEATS_PER_BAR + 1, beat % BEATS_PER_BAR + 1);
+			if (!module->sync) {
+				int seconds = (int) (module->position * SECONDS_PER_UNIT);
+				place = module->isEmpty() && module->recState != Shorthand::REC_ON ? "" : string::f(" %d:%02d", seconds / 60, seconds % 60);
+			}
 			s = "PLAY" + place;
 			if (module->recState != Shorthand::REC_OFF) {
 				icon = DOT;
@@ -1337,7 +1886,7 @@ struct Screen : TransparentWidget {
 		text(vg, x + 11.f, y, s, 16.f, color, NVG_ALIGN_LEFT);
 
 		const NVGcolor plain = nvgRGB(0xdd, 0xdd, 0xdd);
-		std::string lengthText = beatsText(beats());
+		std::string lengthText = module ? module->lengthText() : beatsText(beats());
 		for (char& c : lengthText)
 			c = std::toupper(c);
 		std::string speedText = module ? module->speedText() : "x1";
@@ -1354,7 +1903,7 @@ struct Screen : TransparentWidget {
 		drawArrow(vg, box.size.x * 0.61f, y, direction, plain);
 		text(vg, box.size.x * 0.74f, y, !module || module->sync ? "SYNC" : "FREE", 16.f, plain, NVG_ALIGN_CENTER);
 		int volts = (int) RANGES[module ? module->range : 2];
-		bool bipolar = !module || module->bipolar;
+		bool bipolar = module && module->bipolar;
 		text(vg, box.size.x * 0.9f, y, string::f(bipolar ? "\u00b1%d V" : "0-%d V", volts), 16.f, plain, NVG_ALIGN_CENTER);
 	}
 
@@ -1372,6 +1921,25 @@ struct Screen : TransparentWidget {
 			size = 100.f;
 		}
 		text(vg, box.size.x / 2, y, s, size, COLOR_REC, NVG_ALIGN_CENTER);
+	}
+
+	/** About LENGTH or SYNC, across the middle. */
+	void drawMessage(NVGcontext* vg) {
+		if (!module || module->recState != Shorthand::REC_OFF)
+			return;
+		float y = strip + (box.size.y - strip) / 2, size = 26.f;
+		if (module->syncWarning > 0.f) {
+			nvgBeginPath(vg);
+			nvgRect(vg, 4.f, y - 40.f, box.size.x - 8.f, 80.f);
+			nvgFillColor(vg, nvgRGB(0x0a, 0x0a, 0x0a));
+			nvgFill(vg);
+			int left = (int) std::ceil(module->syncWarning);
+			text(vg, box.size.x / 2, y - 18.f, string::f("SYNC ON CLEARS THIS IN %d", left), size, COLOR_REC, NVG_ALIGN_CENTER);
+			text(vg, box.size.x / 2, y + 18.f, "SWITCH BACK TO KEEP IT", size, nvgRGB(0xff, 0xff, 0xff), NVG_ALIGN_CENTER);
+		}
+		else if (module->isEmpty()) {
+			text(vg, box.size.x / 2, y - 18.f, "NOTHING RECORDED YET", size, nvgRGB(0x99, 0x99, 0x99), NVG_ALIGN_CENTER);
+		}
 	}
 
 	/** MetaModule only: PLAY, RECORD, PAUSE or STOP across the screen for a moment when it changes. The
@@ -1402,7 +1970,7 @@ struct Screen : TransparentWidget {
 				stateChanged = now;
 			shownState = state;
 		}
-		if (!state.empty() && now - stateChanged < 1.0)
+		if (module->syncWarning <= 0.f && !state.empty() && now - stateChanged < 1.0)
 			text(vg, box.size.x / 2, strip + (box.size.y - strip) / 2, state, 100.f, color, NVG_ALIGN_CENTER);
 	}
 
@@ -1427,11 +1995,25 @@ struct Screen : TransparentWidget {
 			return;
 		nvgSave(args.vg);
 		nvgScissor(args.vg, 0, 0, box.size.x, box.size.y);
+		// Zoomed in on voltage, the shape can go off the top, so keep it out of the status line.
+		bool clip = viewHeight() < 1.f;
+		if (clip) {
+			nvgSave(args.vg);
+			nvgIntersectScissor(args.vg, 0, strip, box.size.x, box.size.y - strip);
+		}
 		drawGrid(args.vg);
 		drawWave(args.vg);
 		drawPlayHead(args.vg);
+		if (clip)
+			nvgRestore(args.vg);
 		drawStatus(args.vg);
+#ifndef METAMODULE
+		drawViewBar(args.vg);
+		drawClearButton(args.vg);
+#endif
 		drawCountIn(args.vg);
+		if (!SMALL_SCREEN || system::getTime() - stateChanged >= 1.0 || module->syncWarning > 0.f)
+			drawMessage(args.vg);
 		if (SMALL_SCREEN)
 			drawNewState(args.vg);
 		nvgRestore(args.vg);
@@ -1447,6 +2029,28 @@ struct TwoWaySwitch : app::SvgSwitch {
 		addFrame(Svg::load(asset::plugin(pluginInstance, "res/switches/two-way-up.svg")));
 	}
 };
+
+
+#ifdef METAMODULE
+using SyncSwitch = TwoWaySwitch;
+#else
+/** Undoing a change of SYNC puts everything back, this switch too, so its own moves stay out of the history. */
+struct SyncSwitch : TwoWaySwitch {
+	void onDragStart(const DragStartEvent& e) override {
+		history::State* h = APP->history;
+		history::Action* last = h->actions.empty() ? NULL : h->actions.back();
+		TwoWaySwitch::onDragStart(e);
+		if (h->actions.empty() || h->actions.back() == last)
+			return;
+		history::ParamChange* change = dynamic_cast<history::ParamChange*>(h->actions.back());
+		if (!change || !module || change->moduleId != module->id || change->paramId != paramId)
+			return;
+		h->actions.pop_back();
+		h->actionIndex = h->actions.size();
+		delete change;
+	}
+};
+#endif
 
 
 #if defined METAMODULE || defined SHORTHAND_LIKE_METAMODULE
@@ -1467,8 +2071,8 @@ using RecordKnob = RoundHugeBlackKnob;
 /** Swaps the whole shape, for Rack's undo history. */
 struct ShapeAction : history::ModuleAction {
 	std::vector<float> before, after;
-	/** A standard shape puts back LENGTH and SPEED too. */
-	bool isShape = false;
+	/** Which of LENGTH and SPEED it moved. SYNC is put back too. */
+	bool movedLength = false, movedSpeed = false;
 	Shorthand::Knobs knobsBefore, knobsAfter;
 
 	void undo() override {
@@ -1476,19 +2080,18 @@ struct ShapeAction : history::ModuleAction {
 		if (!module)
 			return;
 		// Not known until now, since the recording may still have been going.
+		module->endRecording();
 		after = module->points;
-		module->setPoints(before);
 		knobsAfter = module->knobs();
-		if (isShape)
-			module->setKnobs(knobsBefore);
+		module->setPoints(before);
+		module->setKnobs(module->keepUnmoved(knobsBefore, movedLength, movedSpeed));
 	}
 	void redo() override {
 		Shorthand* module = dynamic_cast<Shorthand*>(APP->engine->getModule(moduleId));
 		if (!module || after.empty())
 			return;
 		module->setPoints(after);
-		if (isShape)
-			module->setKnobs(knobsAfter);
+		module->setKnobs(module->keepUnmoved(knobsAfter, movedLength, movedSpeed));
 	}
 };
 
@@ -1497,7 +2100,8 @@ static void pushShape(Shorthand* module, std::string name, std::vector<float> be
 	h->name = name;
 	h->moduleId = module->id;
 	h->before = std::move(before);
-	h->isShape = module->takeIsShape;
+	h->movedLength = module->takeMovedLength;
+	h->movedSpeed = module->takeMovedSpeed;
 	h->knobsBefore = knobsBefore;
 	APP->history->push(h);
 }
@@ -1511,11 +2115,12 @@ struct ShorthandWidget : ModuleWidget {
 		addPanelArt(this, new PanelLabel(Vec(x, y), text, size));
 	}
 
+	template <class TSwitch = TwoWaySwitch>
 	void toggle(float x, float y, float labelY, int param, std::string name, bool onOff = true) {
 		// The longer names are smaller, to fit inside their blocks.
 		label(x, labelY, name, name.size() > 6 ? 8.4f : 9.5f);
 		float left = x - 2.6f;
-		addParam(createParamCentered<TwoWaySwitch>(mm2px(Vec(left, y)), module, param));
+		addParam(createParamCentered<TSwitch>(mm2px(Vec(left, y)), module, param));
 		label(left + (onOff ? 5.6f : 4.9f), y - 2.f, onOff ? "ON" : "BI", 8.9f);
 		label(left + (onOff ? 6.1f : 5.9f), y + 2.f, onOff ? "OFF" : "UNI", 8.9f);
 	}
@@ -1541,13 +2146,14 @@ struct ShorthandWidget : ModuleWidget {
 		};
 
 		// Clicks from one stop to the next. On the MetaModule the values still move in steps.
-		auto detentKnob = [&](int c, float y, float labelY, int param, std::string name, std::function<float(float)> detent) {
+		auto detentKnob = [&](int c, float y, float labelY, int param, std::string name, std::function<float(float)> detent, std::function<bool()> idle = nullptr) {
 #ifdef METAMODULE
 			knob(c, y, labelY, param, name);
 #else
 			label(column(c), labelY, name);
 			DetentKnob* k = createParamCentered<DetentKnob>(mm2px(Vec(column(c), y)), module, param);
 			k->detent = detent;
+			k->idle = idle;
 			addParam(k);
 #endif
 		};
@@ -1556,9 +2162,9 @@ struct ShorthandWidget : ModuleWidget {
 		addParam(createParamCentered<RecordKnob>(mm2px(Vec(15.5f, 105.2f)), module, Shorthand::RECORD_KNOB_PARAM));
 
 		detentKnob(1, row1, label1, Shorthand::SPEED_PARAM, "SPEED", [=](float x) { return module->speedDetent(x); });
-		toggle(column(2), row1, label1, Shorthand::SYNC_PARAM, "SYNC");
+		toggle<SyncSwitch>(column(2), row1, label1, Shorthand::SYNC_PARAM, "SYNC");
 		knob(3, row1, label1, Shorthand::DIR_PARAM, "DIR");
-		detentKnob(4, row1, label1, Shorthand::LENGTH_PARAM, "LENGTH", lengthDetent);
+		detentKnob(4, row1, label1, Shorthand::LENGTH_PARAM, "LENGTH", [=](float x) { return module->detented(Shorthand::LENGTH_PARAM, x); });
 		toggle(column(5), row1, label1, Shorthand::POLARITY_PARAM, "POLARITY", false);
 		knob(6, row1, label1, Shorthand::RANGE_PARAM, "RANGE");
 
@@ -1572,7 +2178,7 @@ struct ShorthandWidget : ModuleWidget {
 		addChild(createLightCentered<SmallLight<RedLight>>(mm2px(Vec(x + 15.f, row2 + 4.f)), module, Shorthand::REC_LIGHT));
 		toggle(column(3), row2, label2, Shorthand::COUNT_IN_PARAM, "COUNT-IN");
 		toggle(column(4), row2, label2, Shorthand::LOOP_REC_PARAM, "LOOP REC");
-		detentKnob(5, row2, label2, Shorthand::BPM_PARAM, "BPM", [](float x) { return std::round(x); });
+		detentKnob(5, row2, label2, Shorthand::BPM_PARAM, "BPM", [](float x) { return std::round(x); }, [=]() { return !module->sync; });
 		knob(6, row2, label2, Shorthand::DEPTH_PARAM, "DEPTH");
 
 		auto input = [&](int c, float y, float labelY, int id, std::string name) {
@@ -1625,10 +2231,15 @@ struct ShorthandWidget : ModuleWidget {
 
 	void step() override {
 		ModuleWidget::step();
+		pushNewTake();
+	}
+
+	/** Adds a recording that has started, or anything else undone like one, to the undo history. */
+	void pushNewTake() {
 		Shorthand* module = getModule<Shorthand>();
 		if (module && module->haveTake && module->take != seenTake) {
 			seenTake = module->take;
-			pushShape(module, module->takeIsShape ? "standard LFO shape" : "record LFO", module->beforeTake(), module->otherKnobs);
+			pushShape(module, module->takeKind == Shorthand::SHAPE ? "standard LFO shape" : module->takeKind == Shorthand::SYNC_SWITCH ? "switch LFO sync" : module->takeKind == Shorthand::CLEARED ? "clear LFO" : "record LFO", module->beforeTake(), module->otherKnobs);
 		}
 	}
 #endif
@@ -1645,17 +2256,18 @@ struct ShorthandWidget : ModuleWidget {
 						{"1/16 note", 0.25}, {"1/8 note", 0.5}, {"1/4 note", 1}, {"1/2 note", 2}, {"Whole note", 4},
 						{"2 measures", 8}, {"4 measures", 16}, {"8 measures", 32}, {"16 measures", 64},
 					};
-					for (const auto& timing : timings) {
+					for (const auto& timing : module->sync ? timings : FREE_CYCLES) {
 						double beats = timing.second;
 						menu->addChild(createMenuItem(timing.first, "", [=]() { module->setStandardShape(shape, beats); }));
 					}
 				}));
 		}));
-		std::string last = module->takeIsShape ? "standard shape" : "last recording";
+		std::string last = module->takeKind == Shorthand::SHAPE ? "standard shape" : module->takeKind == Shorthand::SYNC_SWITCH ? "SYNC change" : module->takeKind == Shorthand::CLEARED ? "clear" : "last recording";
+		menu->addChild(createMenuItem("Clear", "", [=]() { module->clear(); }, module->recState == Shorthand::REC_ON));
 		menu->addChild(createMenuItem((module->takeUndone ? "Redo " : "Undo ") + last, "", [=]() {
 #ifndef METAMODULE
 			module->endRecording();
-			pushShape(module, std::string(module->takeUndone ? "redo " : "undo ") + (module->takeIsShape ? "standard shape" : "recording"), module->points, module->knobs());
+			pushShape(module, std::string(module->takeUndone ? "redo " : "undo ") + last, module->points, module->knobs());
 #endif
 			module->toggleTake();
 		}, !module->haveTake));
@@ -1669,10 +2281,12 @@ struct ShorthandWidget : ModuleWidget {
 			[=](size_t k) { module->countInBars = k + 1; }));
 		menu->addChild(createIndexSubmenuItem("Snap start of recording to", SNAP_NAMES,
 			[=]() { return snapIndex(module->recSnap); },
-			[=](size_t k) { module->recSnap = SNAPS[k]; }));
+			[=](size_t k) { module->recSnap = SNAPS[k]; }, !module->sync));
 #ifndef METAMODULE
 		menu->addChild(new MenuSeparator);
 		menu->addChild(createMenuLabel("Space: play or pause. S: stop. R: record."));
+		menu->addChild(createMenuLabel("Wheel: zoom time. Alt+wheel: zoom volts."));
+		menu->addChild(createMenuLabel("Shift+wheel or Shift+drag: move the view."));
 #endif
 	}
 };

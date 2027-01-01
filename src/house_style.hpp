@@ -168,6 +168,36 @@ struct DetentKnob : SmallKnob {
 	float free = 0.f;
 	/** The stop it was left at. If it isn't there any more, something else has moved it. */
 	float shown = NAN;
+	/** Says when the knob has nothing to do. Then it is faint, and can't be turned. */
+	std::function<bool()> idle;
+	bool turning = false;
+
+	bool isIdle() {
+		return module && idle && idle();
+	}
+	void draw(const DrawArgs& args) override {
+		nvgSave(args.vg);
+		if (isIdle())
+			nvgGlobalAlpha(args.vg, 0.25f);
+		SmallKnob::draw(args);
+		nvgRestore(args.vg);
+	}
+	void onButton(const ButtonEvent& e) override {
+		// Taken anyway, or a drag would move the module.
+		if (isIdle())
+			e.consume(this);
+		else
+			SmallKnob::onButton(e);
+	}
+	void onDoubleClick(const DoubleClickEvent& e) override {
+		if (!isIdle())
+			SmallKnob::onDoubleClick(e);
+	}
+	void onDragEnd(const DragEndEvent& e) override {
+		if (turning)
+			SmallKnob::onDragEnd(e);
+		turning = false;
+	}
 
 	void turn(std::function<void()> move) {
 		engine::ParamQuantity* pq = getParamQuantity();
@@ -192,13 +222,17 @@ struct DetentKnob : SmallKnob {
 	}
 	void onDragStart(const DragStartEvent& e) override {
 		shown = NAN;
-		SmallKnob::onDragStart(e);
+		turning = !isIdle();
+		if (turning)
+			SmallKnob::onDragStart(e);
 	}
 	void onDragMove(const DragMoveEvent& e) override {
-		turn([&]() { SmallKnob::onDragMove(e); });
+		if (turning && !isIdle())
+			turn([&]() { SmallKnob::onDragMove(e); });
 	}
 	void onHoverScroll(const HoverScrollEvent& e) override {
-		turn([&]() { SmallKnob::onHoverScroll(e); });
+		if (!isIdle())
+			turn([&]() { SmallKnob::onHoverScroll(e); });
 	}
 	void onLeave(const LeaveEvent& e) override {
 		shown = NAN;
